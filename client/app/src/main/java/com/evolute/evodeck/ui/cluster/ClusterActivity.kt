@@ -1,0 +1,186 @@
+package com.evolute.evodeck.ui.cluster
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import com.evolute.evodeck.core.VehicleGateway
+import com.evolute.evodeck.core.brakelight.BrakeLightRuntime
+import com.evolute.evodeck.layout.LayoutSpec
+import com.evolute.evodeck.ui.collectAsStateWhenStarted
+import com.evolute.evodeck.ui.theme.EvoAccent
+import com.evolute.evodeck.ui.theme.EvoDanger
+import com.evolute.evodeck.ui.theme.EvoTheme
+import kotlinx.coroutines.delay
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+
+/**
+ * Предпросмотр приборки EvoDeck на дисплее 1 (1280x480).
+ *
+ * Окно прозрачное: штатная приборка видна под слоем EvoDeck. Критичные элементы
+ * (спидометр внизу по центру, лампы, передача) не перекрываются — в превью их нет.
+ */
+class ClusterActivity : ComponentActivity() {
+
+    private var startedAt = 0L
+    private var began = false
+    private var vehicleHeld = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        startedAt = System.currentTimeMillis()
+        val preview = intent.getBooleanExtra(EXTRA_PREVIEW, false)
+
+        // После смерти процесса систему не воскрешаем: слой не должен возвращаться сам.
+        if (savedInstanceState != null) {
+            finish()
+            return
+        }
+        if (!preview && !ClusterSafety.isEnabled(this)) {
+            finish()
+            return
+        }
+        // Слой overlay уже показан: у него своя сессия безопасности и цель сторожа (:cluster).
+        // begin()/setTarget превью перезаписали бы общее состояние, и сторож убивал бы не тот
+        // процесс — превью не открываем и файлы не трогаем.
+        if (ClusterOverlayService.isRunning(this)) {
+            android.widget.Toast.makeText(
+                this, "Слой приборки уже запущен: превью недоступно", android.widget.Toast.LENGTH_SHORT
+            ).show()
+            finish()
+            return
+        }
+        if (!ClusterSafety.begin(this)) {
+            finish()
+            return
+        }
+        began = true
+
+        // В preview гейтвей мог быть не запущен (главный экран закрыт) — иначе все виджеты «—».
+        // Свой держатель: закрытие превью не гасит поток другим экранам.
+        VehicleGateway.start(this, owner = VEHICLE_OWNER)
+        vehicleHeld = true
+
+        ClusterSafety.setTarget(this, packageName)
+        ClusterSafety.beat(this)
+        ClusterGuardService.start(this)
+        setContent {
+            EvoTheme {
+                LaunchedEffect(Unit) {
+                    if (!preview) {
+                        delay(800)
+                        if (!ClusterSafety.isGuardRunning(this@ClusterActivity)) {
+                            finish()
+                        }
+                    }
+                }
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        ClusterSafety.beat(this@ClusterActivity)
+                        delay(500)
+                    }
+                }
+                LaunchedEffect(Unit) {
+                    delay(if (preview) 180_000 else 10 * 60_000)
+                    finish()
+                }
+                ClusterPreview(showZones = preview)
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        // Не только isFinishing: при пересоздании (смена конфигурации) новый экземпляр
+        // видит savedInstanceState и сразу закрывается, сессию не продолжает. Без
+        // endClean здесь она осталась бы RUNNING, удары бы прекратились, и сторож
+        // засчитал бы падение и убил основной процесс.
+        if (began) {
+            ClusterSafety.endClean(this)
+            ClusterGuardService.stop(this)
+            began = false
+        }
+        if (vehicleHeld) {
+            VehicleGateway.stop(VEHICLE_OWNER)
+            vehicleHeld = false
+        }
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_PREVIEW = "preview"
+        private const val VEHICLE_OWNER = "cluster-preview"
+    }
+}
+
+@Composable
+private fun ClusterPreview(showZones: Boolean) {
+    val ctx = LocalContext.current
+    val widgets = remember {
+        ClusterLayoutStore(ctx, com.evolute.evodeck.profile.ProfileStore.active(ctx).id).load()
+    }
+    val skin = remember { ClusterOverlayService.currentSkin(ctx) }
+    // Только пока окно STARTED: в фоне не рекомпозируем (docs/CPU-LOAD.md).
+    val vehicle by VehicleGateway.state.collectAsStateWhenStarted()
+    val autoStop by BrakeLightRuntime.status.collectAsState()
+    val time by produceState("--:--") {
+        while (true) {
+            value = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
+            delay(10_000)
+        }
+    }
+    val spec = LayoutSpec.CLUSTER
+    val scale = remember { ClusterOverlayService.scale(ctx) }
+    val data = clusterData(vehicle, time, autoStop.clusterNote)
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize()) {
+            if (!showZones) return@Canvas
+            val kx = size.width / spec.width
+            val ky = size.height / spec.height
+            spec.forbidden.forEach { z ->
+                drawRect(
+                    color = EvoDanger.copy(alpha = 0.18f),
+                    topLeft = Offset(z.left * kx, z.top * ky),
+                    size = androidx.compose.ui.geometry.Size(z.width * kx, z.height * ky)
+                )
+            }
+            spec.allowed.forEach { z ->
+                drawRect(
+                    color = EvoAccent.copy(alpha = 0.35f),
+                    topLeft = Offset(z.left * kx, z.top * ky),
+                    size = androidx.compose.ui.geometry.Size(z.width * kx, z.height * ky),
+                    style = Stroke(2f)
+                )
+            }
+        }
+
+        // Отключённые в редакторе виджеты на приборку не выводятся — и в превью тоже.
+        widgets.filter { it.enabled }.forEach { w ->
+            val sr = ClusterScale.effective(w.rect, scale, w.scale)
+            ClusterCard(
+                ClusterCardContent.of(w.kind, data), sr.width, sr.height, w.animated,
+                Modifier
+                    .offset(x = maxWidth * (sr.left / spec.width.toFloat()), y = maxHeight * (sr.top / spec.height.toFloat()))
+                    .size(width = maxWidth * (sr.width / spec.width.toFloat()), height = maxHeight * (sr.height / spec.height.toFloat())),
+                skin
+            )
+        }
+    }
+}

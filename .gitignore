@@ -1,0 +1,56 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+native/build-fog/
+
+# runtime data / keys
+lic/data/
+lic/.env
+client/app/build/
+
+# server secrets/data
+logsrv/.env
+logsrv/data/
+
+# car runtime state (not project source)
+client/app/src/main/assets/evodeck/status-*
+client/app/src/main/assets/evodeck/.assets-version
+client/app/src/main/assets/evodeck/.last-*
+client/app/src/main/assets/evodeck/last-kill
+
+
+# local reference docs
+.reference/
+
+
+# signing
+*.keystore
+*.jks
+keystore.properties
+local.properties
+.keys/
+
+# build logs
+build-*.log
+*.log
+
+# local recon artifacts
+recon/
+
+# local APK dumps
+dist/
+
+# локальные инструменты и артефакты
+/.serena/
+/kanzi-cosmic/
+/.git-backups/
+logsrv/web/*.zip
+publish/
+
+# документация не публикуется
+/docs/

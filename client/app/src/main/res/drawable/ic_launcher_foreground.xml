@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- EvoDeck mark "orbit E": open orbit (R=23, gap ±45° on the right),
+     middle bar, and a mint planet leaving the orbit. Fits the 66x66 safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M70.263,37.737 A23,23 0 1,0 70.263,70.263"
+        android:strokeWidth="7.5"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="34"
+                android:startY="30"
+                android:endX="70"
+                android:endY="80">
+                <item android:offset="0" android:color="#FFEEF2FF"/>
+                <item android:offset="0.45" android:color="#FF8EA6FF"/>
+                <item android:offset="1" android:color="#FFB79CFF"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M31,54 H57"
+        android:strokeColor="#FFEEF2FF"
+        android:strokeWidth="7.5"
+        android:strokeLineCap="round"/>
+    <path
+        android:fillColor="#FF62E6B0"
+        android:pathData="M64.5,54 a6.5,6.5 0 1,0 13,0 a6.5,6.5 0 1,0 -13,0 z"/>
+</vector>

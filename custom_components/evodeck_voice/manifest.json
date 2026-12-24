@@ -1,0 +1,11 @@
+{
+  "domain": "evodeck_voice",
+  "name": "EvoDeck Voice",
+  "codeowners": ["@evodeck"],
+  "config_flow": true,
+  "documentation": "https://github.com/infezoka/evodesk",
+  "issue_tracker": "https://github.com/infezoka/evodesk/issues",
+  "requirements": [],
+  "version": "0.1.0",
+  "iot_class": "cloud_polling"
+}

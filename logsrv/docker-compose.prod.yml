@@ -1,0 +1,29 @@
+# ВНИМАНИЕ: этот вариант (docker-лейблы) работает ТОЛЬКО если контейнер запущен
+# на ТОМ ЖЕ хосте, что и Traefik. У тебя Traefik на 192.0.2.30, а логи на
+# 192.0.2.20 — РАЗНЫЕ хосты, поэтому используй docker-compose.yml на .36
+# + traefik/evologs.yml на .16 (file-провайдер). Этот файл оставлен на случай,
+# если решишь держать логи на одном хосте с Traefik.
+services:
+  log:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      LOG_DATA_DIR: /data/logs
+      LOG_VOICE_DIR: /data/voice
+    volumes:
+      - ./data:/data
+    networks:
+      - traefik
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${TRAEFIK_NETWORK}"
+      - "traefik.http.routers.evologs.rule=Host(`${LOG_DOMAIN}`)"
+      - "traefik.http.routers.evologs.entrypoints=${TRAEFIK_ENTRYPOINT}"
+      - "traefik.http.routers.evologs.tls=true"
+      - "traefik.http.services.evologs.loadbalancer.server.port=8080"
+
+networks:
+  traefik:
+    external: true
+    name: ${TRAEFIK_NETWORK}

@@ -1,0 +1,1385 @@
+{
+  "schemaVersion": 2,
+  "comment": "Готовые сценарии EvoDeck. Все правила выключены; включайте по одному и проверяйте на машине. docs/SCENARIOS.md",
+  "presets": [
+    {
+      "id": "preset.seat.heat.driver",
+      "description": "ГУ включено и в салоне холоднее 18 °C → подогрев водительского сиденья на уровень 2 и обогрев руля на 2. Когда салон нагреется до 26 °C, подогрев и обогрев руля выключатся сами. Пока холодно, повторяется раз в 10 минут. Датчик посадки на этой машине всегда 0, поэтому посадку не проверяем.",
+      "verified": false,
+      "conflicts": [
+        "preset.cold.heatseats"
+      ],
+      "tags": [
+        "сиденья",
+        "климат"
+      ]
+    },
+    {
+      "id": "preset.seat.vent.driver",
+      "description": "ГУ включено и в салоне жарче 26 °C → вентиляция водительского сиденья на 2, подогрев выключен. Когда салон остынет до 23 °C, вентиляция выключится сама. Датчик посадки не используется: он всегда 0.",
+      "verified": false,
+      "conflicts": [
+        "preset.hot.ventseats"
+      ],
+      "tags": [
+        "сиденья",
+        "климат"
+      ]
+    },
+    {
+      "id": "preset.seat.off.driver",
+      "description": "Температура в салоне вошла в 18,5…25,5 °C → подогрев и вентиляция водительского сиденья и обогрев руля выключены. Срабатывает только при входе в диапазон и не спорит с ручным включением.",
+      "verified": false,
+      "tags": [
+        "сиденья",
+        "климат"
+      ]
+    },
+    {
+      "id": "preset.lock.close",
+      "description": "Машина поставлена на охрану и скорость не выше 5 км/ч → закрыть люк, если он открыт, и шторку люка. Окна не трогаем: машина закрывает их сама. Команды люка и шторки не проверены — нужно разрешение непроверенных команд (люку — ещё подтверждение владельца климата).",
+      "verified": false,
+      "tags": [
+        "двери",
+        "люк",
+        "охрана"
+      ]
+    },
+    {
+      "id": "preset.hot.ventseats",
+      "description": "В салоне жарче 28 °C → вентиляция сидений водителя и пассажира на 1. Остынет до 25 °C — выключится сама. Подогрев не трогает.",
+      "verified": false,
+      "tags": [
+        "сиденья",
+        "климат"
+      ]
+    },
+    {
+      "id": "preset.cold.heatseats",
+      "description": "В салоне холоднее 10 °C → обогрев сидений водителя и пассажира на 3 и обогрев руля на 3. Нагреется до 26 °C — выключится сам.",
+      "verified": false,
+      "conflicts": [
+        "preset.seat.heat.driver",
+        "preset.morning.prewarm"
+      ],
+      "tags": [
+        "сиденья",
+        "климат"
+      ]
+    },
+    {
+      "id": "preset.morning.prewarm",
+      "description": "06:30–08:00, селектор в P, в салоне холоднее 15 °C → климат на 22 °C и подогрев передних сидений на 2 и обогрев руля на 2 перед выездом. Подогрев выключится сам, когда в салоне станет 26 °C. Работает в фоне, пока ГУ включено.",
+      "verified": false,
+      "tags": [
+        "утро",
+        "климат",
+        "профиль"
+      ]
+    },
+    {
+      "id": "preset.morning.defrost",
+      "description": "06:00–09:00 и селектор в P → включить обдув стекла (команда проверена). Работает в фоне, пока ГУ включено.",
+      "verified": true,
+      "tags": [
+        "утро",
+        "стекло",
+        "климат"
+      ]
+    },
+    {
+      "id": "preset.hot.ac",
+      "description": "В салоне жарче 26 °C, а кондиционер выключен → нажать A/C. Проверяется раз в минуту.",
+      "verified": false,
+      "tags": [
+        "климат",
+        "жара"
+      ]
+    },
+    {
+      "id": "preset.battery.low",
+      "description": "Заряд ВВБ опускается ниже 20 % → уведомление с напоминанием найти зарядку. Зарядку не запускает.",
+      "verified": false,
+      "tags": [
+        "заряд",
+        "уведомление"
+      ]
+    },
+    {
+      "id": "preset.speed.fast",
+      "description": "Скорость держится выше 110 км/ч две секунды → уведомление. Ничего в машине не переключает.",
+      "verified": false,
+      "tags": [
+        "скорость",
+        "уведомление"
+      ]
+    },
+    {
+      "id": "preset.unlock.parked",
+      "description": "Остановился (скорость не больше 1 км/ч), селектор в паркинге и двери заперты → отпереть двери. Команда отпирания непроверенная — включите «Разрешить непроверенные команды» в редакторе сценариев.",
+      "verified": false,
+      "tags": [
+        "двери",
+        "парковка",
+        "автоматизация"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "id": "preset.seat.heat.driver",
+      "name": "Подогрев водителя по холоду",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "event",
+          "kind": "TIME"
+        },
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "LT",
+          "value": 18,
+          "hysteresis": 0.5,
+          "debounceMs": 0
+        }
+      ],
+      "conditions": [
+        {
+          "type": "all",
+          "items": [
+            {
+              "type": "signal",
+              "id": "0x216004b0",
+              "op": "LT",
+              "value": 18
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "seat.heat.fl",
+          "value": 2,
+          "until": {
+            "type": "signal",
+            "id": "0x216004b0",
+            "op": "GE",
+            "value": 26
+          }
+        },
+        {
+          "type": "feature",
+          "feature": "seat.vent.fl",
+          "value": 0
+        },
+        {
+          "type": "feature",
+          "feature": "wheel.heat",
+          "value": 2,
+          "until": {
+            "type": "signal",
+            "id": "0x216004b0",
+            "op": "GE",
+            "value": 26
+          }
+        }
+      ],
+      "cooldownSec": 600,
+      "maxPerHour": 6,
+      "hysteresis": 0.5
+    },
+    {
+      "id": "preset.seat.vent.driver",
+      "name": "Вентиляция водителя по жаре",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "event",
+          "kind": "TIME"
+        },
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "GT",
+          "value": 26,
+          "hysteresis": 0.5,
+          "debounceMs": 0
+        }
+      ],
+      "conditions": [
+        {
+          "type": "all",
+          "items": [
+            {
+              "type": "signal",
+              "id": "0x216004b0",
+              "op": "GT",
+              "value": 26
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "seat.vent.fl",
+          "value": 2,
+          "until": {
+            "type": "signal",
+            "id": "0x216004b0",
+            "op": "LE",
+            "value": 23
+          }
+        },
+        {
+          "type": "feature",
+          "feature": "seat.heat.fl",
+          "value": 0
+        }
+      ],
+      "cooldownSec": 600,
+      "maxPerHour": 6,
+      "hysteresis": 0.5
+    },
+    {
+      "id": "preset.seat.off.driver",
+      "name": "Сброс климата сиденья водителя",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "GE",
+          "value": 18.5,
+          "hysteresis": 0,
+          "debounceMs": 0
+        },
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "LE",
+          "value": 25.5,
+          "hysteresis": 0,
+          "debounceMs": 0
+        }
+      ],
+      "conditions": [
+        {
+          "type": "all",
+          "items": [
+            {
+              "type": "signal",
+              "id": "0x216004b0",
+              "op": "GE",
+              "value": 18.5
+            },
+            {
+              "type": "signal",
+              "id": "0x216004b0",
+              "op": "LE",
+              "value": 25.5
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "seat.heat.fl",
+          "value": 0
+        },
+        {
+          "type": "feature",
+          "feature": "seat.vent.fl",
+          "value": 0
+        },
+        {
+          "type": "feature",
+          "feature": "wheel.heat",
+          "value": 4
+        }
+      ],
+      "cooldownSec": 300,
+      "maxPerHour": 12,
+      "hysteresis": 0
+    },
+    {
+      "id": "preset.lock.close",
+      "name": "Закрыл машину — люк и шторка",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "change",
+          "signal": "0x2140045a",
+          "to": 2
+        }
+      ],
+      "conditions": [
+        {
+          "type": "signal",
+          "id": "0x214028c2",
+          "op": "LE",
+          "value": 5
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "sunroof.close_if_open",
+          "value": 0
+        },
+        {
+          "type": "feature",
+          "feature": "sunshade.close",
+          "value": 0
+        }
+      ],
+      "cooldownSec": 120,
+      "maxPerHour": 6,
+      "hysteresis": 0
+    },
+    {
+      "id": "preset.hot.ventseats",
+      "name": "Жарко в салоне — вентиляция сидений",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "event",
+          "kind": "TIME"
+        },
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "GT",
+          "value": 28,
+          "hysteresis": 0.5,
+          "debounceMs": 0
+        }
+      ],
+      "conditions": [
+        {
+          "type": "signal",
+          "id": "0x216004b0",
+          "op": "GT",
+          "value": 28
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "seat.vent.fl",
+          "value": 1,
+          "until": {
+            "type": "signal",
+            "id": "0x216004b0",
+            "op": "LE",
+            "value": 25
+          }
+        },
+        {
+          "type": "feature",
+          "feature": "seat.vent.fr",
+          "value": 1,
+          "until": {
+            "type": "signal",
+            "id": "0x216004b0",
+            "op": "LE",
+            "value": 25
+          }
+        }
+      ],
+      "cooldownSec": 600,
+      "maxPerHour": 6,
+      "hysteresis": 0.5
+    },
+    {
+      "id": "preset.cold.heatseats",
+      "name": "Холодно — обогрев сидений",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "event",
+          "kind": "TIME"
+        },
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "LT",
+          "value": 10,
+          "hysteresis": 0.5,
+          "debounceMs": 0
+        }
+      ],
+      "conditions": [
+        {
+          "type": "signal",
+          "id": "0x216004b0",
+          "op": "LT",
+          "value": 10
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "seat.heat.fl",
+          "value": 3,
+          "until": {
+            "type": "signal",
+            "id": "0x216004b0",
+            "op": "GE",
+            "value": 26
+          }
+        },
+        {
+          "type": "feature",
+          "feature": "seat.heat.fr",
+          "value": 3,
+          "until": {
+            "type": "signal",
+            "id": "0x216004b0",
+            "op": "GE",
+            "value": 26
+          }
+        },
+        {
+          "type": "feature",
+          "feature": "wheel.heat",
+          "value": 3,
+          "until": {
+            "type": "signal",
+            "id": "0x216004b0",
+            "op": "GE",
+            "value": 26
+          }
+        }
+      ],
+      "cooldownSec": 600,
+      "maxPerHour": 6,
+      "hysteresis": 0.5
+    },
+    {
+      "id": "preset.morning.prewarm",
+      "name": "Утром — прогрев салона",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "event",
+          "kind": "TIME"
+        }
+      ],
+      "conditions": [
+        {
+          "type": "all",
+          "items": [
+            {
+              "type": "timeRange",
+              "from": "06:30",
+              "to": "08:00"
+            },
+            {
+              "type": "gearP"
+            },
+            {
+              "type": "signal",
+              "id": "0x216004b0",
+              "op": "LT",
+              "value": 15
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "climate.temp",
+          "value": 22
+        },
+        {
+          "type": "feature",
+          "feature": "seat.heat.fl",
+          "value": 2,
+          "until": {
+            "type": "signal",
+            "id": "0x216004b0",
+            "op": "GE",
+            "value": 26
+          }
+        },
+        {
+          "type": "feature",
+          "feature": "seat.heat.fr",
+          "value": 2,
+          "until": {
+            "type": "signal",
+            "id": "0x216004b0",
+            "op": "GE",
+            "value": 26
+          }
+        },
+        {
+          "type": "feature",
+          "feature": "wheel.heat",
+          "value": 2,
+          "until": {
+            "type": "signal",
+            "id": "0x216004b0",
+            "op": "GE",
+            "value": 26
+          }
+        }
+      ],
+      "cooldownSec": 3600,
+      "maxPerHour": 2,
+      "hysteresis": 0
+    },
+    {
+      "id": "preset.morning.defrost",
+      "name": "Утром — обдув стекла",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "event",
+          "kind": "TIME"
+        }
+      ],
+      "conditions": [
+        {
+          "type": "all",
+          "items": [
+            {
+              "type": "timeRange",
+              "from": "06:00",
+              "to": "09:00"
+            },
+            {
+              "type": "gearP"
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "climate.defrost",
+          "value": 1
+        }
+      ],
+      "cooldownSec": 3600,
+      "maxPerHour": 2,
+      "hysteresis": 0
+    },
+    {
+      "id": "preset.hot.ac",
+      "name": "Жарко — включить кондиционер",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "event",
+          "kind": "TIME"
+        },
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "GT",
+          "value": 26,
+          "hysteresis": 0.5,
+          "debounceMs": 0
+        }
+      ],
+      "conditions": [
+        {
+          "type": "all",
+          "items": [
+            {
+              "type": "signal",
+              "id": "0x216004b0",
+              "op": "GT",
+              "value": 26
+            },
+            {
+              "type": "signal",
+              "id": "0x214004bc",
+              "op": "EQ",
+              "value": 0
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "climate.ac",
+          "value": 1
+        }
+      ],
+      "cooldownSec": 600,
+      "maxPerHour": 6,
+      "hysteresis": 0.5
+    },
+    {
+      "id": "preset.battery.low",
+      "name": "Низкий заряд ВВБ",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "threshold",
+          "signal": "0x21600102",
+          "op": "LT",
+          "value": 20,
+          "hysteresis": 2,
+          "debounceMs": 0
+        }
+      ],
+      "conditions": [
+        {
+          "type": "signal",
+          "id": "0x21600102",
+          "op": "LT",
+          "value": 20
+        }
+      ],
+      "actions": [
+        {
+          "type": "notify",
+          "text": "Заряд ВВБ ниже 20 % — найдите зарядку или включите ДВС"
+        }
+      ],
+      "cooldownSec": 3600,
+      "maxPerHour": 2,
+      "hysteresis": 2
+    },
+    {
+      "id": "preset.speed.fast",
+      "name": "Скорость выше 110 км/ч",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "threshold",
+          "signal": "0x214028c2",
+          "op": "GT",
+          "value": 110,
+          "hysteresis": 5,
+          "debounceMs": 2000
+        }
+      ],
+      "conditions": [
+        {
+          "type": "signal",
+          "id": "0x214028c2",
+          "op": "GT",
+          "value": 110
+        }
+      ],
+      "actions": [
+        {
+          "type": "notify",
+          "text": "Скорость выше 110 км/ч"
+        }
+      ],
+      "cooldownSec": 600,
+      "maxPerHour": 6,
+      "hysteresis": 5
+    },
+    {
+      "id": "preset.unlock.parked",
+      "name": "Отпереть двери на парковке (только если заперта)",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "change",
+          "signal": "0x21400149",
+          "to": 15
+        },
+        {
+          "type": "threshold",
+          "signal": "speed",
+          "op": "LE",
+          "value": 1,
+          "hysteresis": 0,
+          "debounceMs": 1000
+        }
+      ],
+      "conditions": [
+        {
+          "type": "all",
+          "items": [
+            {
+              "type": "gearP"
+            },
+            {
+              "type": "cmp",
+              "signal": "speed",
+              "op": "LE",
+              "value": 1
+            },
+            {
+              "type": "signal",
+              "id": "0x2140045a",
+              "op": "EQ",
+              "value": 2
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "doors.unlock",
+          "value": 1
+        }
+      ],
+      "cooldownSec": 30,
+      "maxPerHour": 10,
+      "hysteresis": 0
+    }
+  ],
+  "legacyComment": "Старые версии встроенных пресетов (история git). Сохранённое у пользователя правило, совпадающее с одной из них (кроме «включено»), при старте обновляется до текущей версии; изменённые пользователем правила не трогаются. ScenarioPresets.migrate, docs/SCENARIOS.md «Миграция пресетов».",
+  "legacy": [
+    {
+      "id": "preset.seat.heat.driver",
+      "name": "Подогрев водителя по посадке и холоду",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "event",
+          "kind": "TIME"
+        },
+        {
+          "type": "change",
+          "signal": "0x21400248",
+          "to": 1
+        },
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "LT",
+          "value": 18,
+          "hysteresis": 0.5,
+          "debounceMs": 0
+        }
+      ],
+      "conditions": [
+        {
+          "type": "all",
+          "items": [
+            {
+              "type": "signal",
+              "id": "0x21400248",
+              "op": "GT",
+              "value": 0.5
+            },
+            {
+              "type": "signal",
+              "id": "0x216004b0",
+              "op": "LT",
+              "value": 18
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "seat.heat.fl",
+          "value": 2
+        },
+        {
+          "type": "feature",
+          "feature": "seat.vent.fl",
+          "value": 0
+        }
+      ],
+      "cooldownSec": 600,
+      "maxPerHour": 6,
+      "hysteresis": 0.5
+    },
+    {
+      "id": "preset.seat.vent.driver",
+      "name": "Вентиляция водителя по посадке и жаре",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "event",
+          "kind": "TIME"
+        },
+        {
+          "type": "change",
+          "signal": "0x21400248",
+          "to": 1
+        },
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "GT",
+          "value": 26,
+          "hysteresis": 0.5,
+          "debounceMs": 0
+        }
+      ],
+      "conditions": [
+        {
+          "type": "all",
+          "items": [
+            {
+              "type": "signal",
+              "id": "0x21400248",
+              "op": "GT",
+              "value": 0.5
+            },
+            {
+              "type": "signal",
+              "id": "0x216004b0",
+              "op": "GT",
+              "value": 26
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "seat.vent.fl",
+          "value": 2
+        },
+        {
+          "type": "feature",
+          "feature": "seat.heat.fl",
+          "value": 0
+        }
+      ],
+      "cooldownSec": 600,
+      "maxPerHour": 6,
+      "hysteresis": 0.5
+    },
+    {
+      "id": "preset.seat.off.driver",
+      "name": "Сброс климата сиденья водителя",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "event",
+          "kind": "TIME"
+        },
+        {
+          "type": "change",
+          "signal": "0x21400248",
+          "to": 0
+        },
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "GE",
+          "value": 18.5,
+          "hysteresis": 0,
+          "debounceMs": 0
+        },
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "LE",
+          "value": 25.5,
+          "hysteresis": 0,
+          "debounceMs": 0
+        }
+      ],
+      "conditions": [
+        {
+          "type": "any",
+          "items": [
+            {
+              "type": "signal",
+              "id": "0x21400248",
+              "op": "LT",
+              "value": 0.5
+            },
+            {
+              "type": "all",
+              "items": [
+                {
+                  "type": "signal",
+                  "id": "0x216004b0",
+                  "op": "GE",
+                  "value": 18.5
+                },
+                {
+                  "type": "signal",
+                  "id": "0x216004b0",
+                  "op": "LE",
+                  "value": 25.5
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "seat.heat.fl",
+          "value": 0
+        },
+        {
+          "type": "feature",
+          "feature": "seat.vent.fl",
+          "value": 0
+        }
+      ],
+      "cooldownSec": 300,
+      "maxPerHour": 12,
+      "hysteresis": 0
+    },
+    {
+      "id": "preset.lock.close",
+      "name": "Закрыл машину — люк и окна",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "change",
+          "signal": "0x2140045a",
+          "to": 2
+        }
+      ],
+      "conditions": [
+        {
+          "type": "not",
+          "item": {
+            "type": "signal",
+            "id": "0x214028c2",
+            "op": "GT",
+            "value": 5
+          }
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "window.fl",
+          "value": 0
+        },
+        {
+          "type": "feature",
+          "feature": "window.fr",
+          "value": 0
+        },
+        {
+          "type": "feature",
+          "feature": "window.rl",
+          "value": 0
+        },
+        {
+          "type": "feature",
+          "feature": "window.rr",
+          "value": 0
+        },
+        {
+          "type": "feature",
+          "feature": "sunroof.close",
+          "value": 0
+        }
+      ],
+      "cooldownSec": 120,
+      "maxPerHour": 6,
+      "hysteresis": 0
+    },
+    {
+      "id": "preset.lock.close",
+      "name": "Закрыл машину — люк и окна",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "change",
+          "signal": "0x2140045a",
+          "to": 2
+        }
+      ],
+      "conditions": [
+        {
+          "type": "signal",
+          "id": "0x214028c2",
+          "op": "LE",
+          "value": 5
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "window.fl",
+          "value": 0
+        },
+        {
+          "type": "feature",
+          "feature": "window.fr",
+          "value": 0
+        },
+        {
+          "type": "feature",
+          "feature": "window.rl",
+          "value": 0
+        },
+        {
+          "type": "feature",
+          "feature": "window.rr",
+          "value": 0
+        },
+        {
+          "type": "feature",
+          "feature": "sunroof.close",
+          "value": 0
+        }
+      ],
+      "cooldownSec": 120,
+      "maxPerHour": 6,
+      "hysteresis": 0
+    },
+    {
+      "id": "preset.hot.ventseats",
+      "name": "Жарко температура ВВБ — вентиляция сидений",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "event",
+          "kind": "TIME"
+        },
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "GT",
+          "value": 28,
+          "hysteresis": 0.5,
+          "debounceMs": 0
+        }
+      ],
+      "conditions": [
+        {
+          "type": "signal",
+          "id": "0x216004b0",
+          "op": "GT",
+          "value": 28
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "seat.vent.fl",
+          "value": 1
+        },
+        {
+          "type": "feature",
+          "feature": "seat.vent.fr",
+          "value": 1
+        }
+      ],
+      "cooldownSec": 600,
+      "maxPerHour": 6,
+      "hysteresis": 0.5
+    },
+    {
+      "id": "preset.seat.off.driver",
+      "name": "Сброс климата сиденья водителя",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "event",
+          "kind": "TIME"
+        },
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "GE",
+          "value": 18.5,
+          "hysteresis": 0,
+          "debounceMs": 0
+        },
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "LE",
+          "value": 25.5,
+          "hysteresis": 0,
+          "debounceMs": 0
+        }
+      ],
+      "conditions": [
+        {
+          "type": "all",
+          "items": [
+            {
+              "type": "signal",
+              "id": "0x216004b0",
+              "op": "GE",
+              "value": 18.5
+            },
+            {
+              "type": "signal",
+              "id": "0x216004b0",
+              "op": "LE",
+              "value": 25.5
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "seat.heat.fl",
+          "value": 0
+        },
+        {
+          "type": "feature",
+          "feature": "seat.vent.fl",
+          "value": 0
+        }
+      ],
+      "cooldownSec": 300,
+      "maxPerHour": 12,
+      "hysteresis": 0
+    },
+    {
+      "id": "preset.seat.heat.driver",
+      "name": "Подогрев водителя по холоду",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "event",
+          "kind": "TIME"
+        },
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "LT",
+          "value": 18,
+          "hysteresis": 0.5,
+          "debounceMs": 0
+        }
+      ],
+      "conditions": [
+        {
+          "type": "all",
+          "items": [
+            {
+              "type": "signal",
+              "id": "0x216004b0",
+              "op": "LT",
+              "value": 18
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "seat.heat.fl",
+          "value": 2
+        },
+        {
+          "type": "feature",
+          "feature": "seat.vent.fl",
+          "value": 0
+        },
+        {
+          "type": "feature",
+          "feature": "wheel.heat",
+          "value": 2
+        }
+      ],
+      "cooldownSec": 600,
+      "maxPerHour": 6,
+      "hysteresis": 0.5
+    },
+    {
+      "id": "preset.seat.vent.driver",
+      "name": "Вентиляция водителя по жаре",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "event",
+          "kind": "TIME"
+        },
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "GT",
+          "value": 26,
+          "hysteresis": 0.5,
+          "debounceMs": 0
+        }
+      ],
+      "conditions": [
+        {
+          "type": "all",
+          "items": [
+            {
+              "type": "signal",
+              "id": "0x216004b0",
+              "op": "GT",
+              "value": 26
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "seat.vent.fl",
+          "value": 2
+        },
+        {
+          "type": "feature",
+          "feature": "seat.heat.fl",
+          "value": 0
+        }
+      ],
+      "cooldownSec": 600,
+      "maxPerHour": 6,
+      "hysteresis": 0.5
+    },
+    {
+      "id": "preset.hot.ventseats",
+      "name": "Жарко в салоне — вентиляция сидений",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "event",
+          "kind": "TIME"
+        },
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "GT",
+          "value": 28,
+          "hysteresis": 0.5,
+          "debounceMs": 0
+        }
+      ],
+      "conditions": [
+        {
+          "type": "signal",
+          "id": "0x216004b0",
+          "op": "GT",
+          "value": 28
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "seat.vent.fl",
+          "value": 1
+        },
+        {
+          "type": "feature",
+          "feature": "seat.vent.fr",
+          "value": 1
+        }
+      ],
+      "cooldownSec": 600,
+      "maxPerHour": 6,
+      "hysteresis": 0.5
+    },
+    {
+      "id": "preset.cold.heatseats",
+      "name": "Холодно — обогрев сидений",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "event",
+          "kind": "TIME"
+        },
+        {
+          "type": "threshold",
+          "signal": "0x216004b0",
+          "op": "LT",
+          "value": 10,
+          "hysteresis": 0.5,
+          "debounceMs": 0
+        }
+      ],
+      "conditions": [
+        {
+          "type": "signal",
+          "id": "0x216004b0",
+          "op": "LT",
+          "value": 10
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "seat.heat.fl",
+          "value": 3
+        },
+        {
+          "type": "feature",
+          "feature": "seat.heat.fr",
+          "value": 3
+        },
+        {
+          "type": "feature",
+          "feature": "wheel.heat",
+          "value": 3
+        }
+      ],
+      "cooldownSec": 600,
+      "maxPerHour": 6,
+      "hysteresis": 0.5
+    },
+    {
+      "id": "preset.morning.prewarm",
+      "name": "Утром — прогрев салона",
+      "enabled": false,
+      "triggers": [
+        {
+          "type": "event",
+          "kind": "TIME"
+        }
+      ],
+      "conditions": [
+        {
+          "type": "all",
+          "items": [
+            {
+              "type": "timeRange",
+              "from": "06:30",
+              "to": "08:00"
+            },
+            {
+              "type": "gearP"
+            },
+            {
+              "type": "signal",
+              "id": "0x216004b0",
+              "op": "LT",
+              "value": 15
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "feature",
+          "feature": "climate.temp",
+          "value": 22
+        },
+        {
+          "type": "feature",
+          "feature": "seat.heat.fl",
+          "value": 2
+        },
+        {
+          "type": "feature",
+          "feature": "seat.heat.fr",
+          "value": 2
+        },
+        {
+          "type": "feature",
+          "feature": "wheel.heat",
+          "value": 2
+        }
+      ],
+      "cooldownSec": 3600,
+      "maxPerHour": 2,
+      "hysteresis": 0
+    }
+  ]
+}

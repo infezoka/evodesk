@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>EvoDeck 2.0 — макет</title>
+<style>
+  :root{
+    --bg:#070A0F; --rail:#0B0F16; --panel:#0F1520; --card:#121A26; --card2:#16202E;
+    --line:#1E2A3A; --fg:#EDF2F8; --muted:#8A97AA; --accent:#3CC8FF; --accent2:#7C5CFF;
+    --ok:#3DDC97; --warn:#FFB86B;
+  }
+  *{box-sizing:border-box;margin:0;padding:0;font-family:"Segoe UI",Roboto,sans-serif}
+  body{background:#000;display:flex;justify-content:center;align-items:center;min-height:100vh}
+  .screen{width:1920px;height:1080px;background:radial-gradient(1200px 600px at 70% -10%,#10243a 0%,var(--bg) 55%);
+    color:var(--fg);position:relative;overflow:hidden;display:flex}
+  /* rail */
+  .rail{width:184px;background:linear-gradient(180deg,#0B1018,#080C12);border-right:1px solid var(--line);
+    display:flex;flex-direction:column;padding:22px 14px;gap:10px}
+  .brand{display:flex;flex-direction:column;gap:2px;padding:0 10px 18px}
+  .brand b{font-size:22px;letter-spacing:.4px}
+  .brand span{font-size:11px;color:var(--muted)}
+  .nav{display:flex;align-items:center;gap:12px;height:58px;border-radius:14px;padding:0 14px;
+    color:var(--muted);font-size:15px;white-space:nowrap}
+  .nav .ic{width:22px;height:22px;border-radius:6px;background:#1B2635;display:grid;place-items:center;font-size:12px}
+  .nav.active{background:linear-gradient(90deg,rgba(60,200,255,.18),rgba(60,200,255,.04));
+    color:#fff;box-shadow:inset 2px 0 0 var(--accent)}
+  .nav.active .ic{background:var(--accent);color:#04121C}
+  .rail .foot{margin-top:auto;font-size:11px;color:var(--muted);padding:10px}
+  /* main */
+  .main{flex:1;display:flex;flex-direction:column;padding:24px 30px 130px 30px;gap:20px}
+  .status{display:flex;align-items:center;gap:14px}
+  .clock{font-size:30px;font-weight:600;letter-spacing:1px}
+  .date{font-size:13px;color:var(--muted);margin-left:2px}
+  .chips{display:flex;gap:10px;margin-left:auto}
+  .chip{height:52px;padding:0 18px;border-radius:14px;background:var(--card);border:1px solid var(--line);
+    display:flex;align-items:center;gap:10px;font-size:15px}
+  .chip b{font-size:18px}
+  .chip .dot{width:9px;height:9px;border-radius:50%;background:var(--ok)}
+  /* hero */
+  .hero{display:grid;grid-template-columns:1.25fr 1fr;gap:20px}
+  .quick{background:linear-gradient(135deg,#10202F,#0D1522);border:1px solid var(--line);border-radius:22px;padding:20px}
+  .h{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+  .h h2{font-size:17px;font-weight:600}
+  .h span{font-size:12px;color:var(--muted)}
+  .tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+  .tile{height:150px;border-radius:18px;background:var(--card);border:1px solid var(--line);
+    display:flex;flex-direction:column;justify-content:space-between;padding:16px;position:relative;overflow:hidden}
+  .tile:after{content:"";position:absolute;inset:auto -30% -60% auto;width:140px;height:140px;border-radius:50%;
+    background:radial-gradient(circle,rgba(60,200,255,.25),transparent 70%)}
+  .tile .badge{width:48px;height:48px;border-radius:14px;display:grid;place-items:center;font-size:20px;
+    background:#1A2634;border:1px solid #24344A}
+  .tile b{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tile small{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tile > div:last-child{min-width:0}
+  .now{background:var(--card);border:1px solid var(--line);border-radius:22px;padding:20px;display:flex;flex-direction:column;gap:14px}
+  .nowRow{display:flex;align-items:center;gap:14px;background:var(--card2);border:1px solid #1B2939;
+    border-radius:16px;padding:14px 16px;height:74px}
+  .nowRow .k{font-size:12px;color:var(--muted)}
+  .nowRow .v{font-size:20px;font-weight:600}
+  .nowRow .right{margin-left:auto;font-size:13px;color:var(--accent)}
+  .bar{height:6px;border-radius:3px;background:#1C293A;overflow:hidden;width:120px}
+  .bar i{display:block;height:100%;width:78%;background:linear-gradient(90deg,var(--accent),var(--ok))}
+  /* sections */
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+  .card{background:linear-gradient(160deg,var(--card),#0F1722);border:1px solid var(--line);border-radius:20px;
+    padding:20px;display:flex;flex-direction:column;gap:14px;min-height:158px}
+  .card .top{display:flex;align-items:flex-start;gap:14px}
+  .card .ic{width:46px;height:46px;border-radius:13px;background:#172335;border:1px solid #223247;
+    display:grid;place-items:center;font-size:19px}
+  .card h3{font-size:18px;font-weight:600}
+  .card p{font-size:13px;color:var(--muted);line-height:1.35;margin-top:4px}
+  .card .foot{display:flex;align-items:center;margin-top:auto}
+  .state{font-size:12px;color:var(--ok);display:flex;align-items:center;gap:7px}
+  .state.off{color:var(--muted)} .state.off .d{background:#3A4658}
+  .state .d{width:8px;height:8px;border-radius:50%;background:var(--ok)}
+  .sw{margin-left:auto;width:62px;height:34px;border-radius:17px;background:#243244;position:relative;transition:.2s}
+  .sw i{position:absolute;top:4px;left:4px;width:26px;height:26px;border-radius:50%;background:#8FA0B5}
+  .sw.on{background:linear-gradient(90deg,var(--accent),#2EA8DD)}
+  .sw.on i{left:32px;background:#fff}
+  .soonTag{font-size:11px;color:var(--warn);border:1px solid rgba(255,184,107,.35);
+    background:rgba(255,184,107,.08);padding:4px 9px;border-radius:9px;margin-left:auto}
+  /* stock bar */
+  .stock{position:absolute;left:0;right:0;bottom:0;height:104px;background:#05080C;
+    border-top:1px solid #121A24;display:flex;align-items:center;justify-content:space-between;padding:0 60px}
+  .stock .g{display:flex;align-items:center;gap:54px;color:#C9D3E0}
+  .stock .item{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:12px;color:#7C8797}
+  .stock .big{font-size:26px}
+  .stock .temp{display:flex;align-items:center;gap:14px;font-size:26px;color:#fff}
+  .stock .temp small{font-size:11px;color:#6C7787}
+</style>
+</head>
+<body>
+<div class="screen">
+  <aside class="rail">
+    <div class="brand"><b>EvoDeck</b><span>Evolute i-Space</span></div>
+    <div class="nav active"><span class="ic">◉</span>Обзор</div>
+    <div class="nav"><span class="ic">▦</span>Программы</div>
+    <div class="nav"><span class="ic">⚙</span>Обслуживание</div>
+    <div class="nav"><span class="ic">♪</span>Звук и голос</div>
+    <div class="nav"><span class="ic">◫</span>Приборка</div>
+    <div class="nav"><span class="ic">◈</span>Машина</div>
+    <div class="nav"><span class="ic">✦</span>Автоматизация</div>
+    <div class="foot">v2.0 · test</div>
+  </aside>
+
+  <main class="main">
+    <div class="status">
+      <div><div class="clock">16:04</div><div class="date">пятница, 5 декабря</div></div>
+      <div class="chips">
+        <div class="chip"><span class="dot"></span>Заряд <b>78%</b></div>
+        <div class="chip">Запас <b>312 км</b></div>
+        <div class="chip">12 В <b>13.9</b></div>
+        <div class="chip">LTE</div>
+      </div>
+    </div>
+
+    <section class="hero">
+      <div class="quick">
+        <div class="h"><h2>Быстрый запуск</h2><span>избранное</span></div>
+        <div class="tiles">
+          <div class="tile"><div class="badge">➤</div><div><b>Навигатор</b><br><small>Яндекс Карты</small></div></div>
+          <div class="tile"><div class="badge">♫</div><div><b>Музыка</b><br><small>Яндекс Музыка</small></div></div>
+          <div class="tile"><div class="badge">☎</div><div><b>Телефон</b><br><small>Bluetooth</small></div></div>
+          <div class="tile"><div class="badge">◉</div><div><b>Камеры</b><br><small>360 / DVR</small></div></div>
+        </div>
+      </div>
+
+      <div class="now">
+        <div class="h" style="margin:0"><h2>Сейчас</h2><span>состояние</span></div>
+        <div class="nowRow"><div><div class="k">Климат</div><div class="v">23° · AUTO</div></div><div class="right">изменить</div></div>
+        <div class="nowRow"><div><div class="k">Медиа</div><div class="v">Яндекс Музыка</div></div><div class="right">пауза</div></div>
+        <div class="nowRow"><div><div class="k">Батарея</div><div class="v">78%</div></div><div class="bar"><i></i></div></div>
+      </div>
+    </section>
+
+    <section class="grid">
+      <div class="card">
+        <div class="top"><div class="ic">⇩</div><div><h3>Установка APK</h3><p>С флешки или загрузок, с проверкой файла</p></div></div>
+        <div class="foot"><span class="state">готово</span><span class="sw on"><i></i></span></div>
+      </div>
+      <div class="card">
+        <div class="top"><div class="ic">☰</div><div><h3>Магазин</h3><p>Магазин приложений одной кнопкой</p></div></div>
+        <div class="foot"><span class="state">установлен</span><span class="sw on"><i></i></span></div>
+      </div>
+      <div class="card">
+        <div class="top"><div class="ic">⛨</div><div><h3>Разрешения</h3><p>Выдать все разрешения выбранному пакету</p></div></div>
+        <div class="foot"><span class="state">доступно</span><span class="sw"><i></i></span></div>
+      </div>
+      <div class="card">
+        <div class="top"><div class="ic">↻</div><div><h3>Автозапуск</h3><p>После перезагрузки и после сна</p></div></div>
+        <div class="foot"><span class="state off">выключено</span><span class="sw"><i></i></span></div>
+      </div>
+      <div class="card">
+        <div class="top"><div class="ic">▣</div><div><h3>Масштаб приложений</h3><p>Горизонтально и на весь экран</p></div></div>
+        <div class="foot"><span class="state off">выключено</span><span class="sw"><i></i></span></div>
+      </div>
+      <div class="card">
+        <div class="top"><div class="ic">✂</div><div><h3>Разделение экрана</h3><p>Навигация + медиа в один тап</p></div></div>
+        <div class="foot"><span class="soonTag">скоро</span></div>
+      </div>
+    </section>
+  </main>
+
+  <div class="stock">
+    <div class="g">
+      <div class="item"><span class="big">⌂</span></div>
+      <div class="temp">‹ 23.0° ›<div><small>OFF</small></div></div>
+      <div class="item"><span class="big">☼</span></div>
+      <div class="item"><span class="big">◔</span></div>
+      <div class="item"><span class="big">▤</span></div>
+      <div class="item"><span class="big">⌁</span></div>
+      <div class="item"><span class="big">❄</span></div>
+    </div>
+    <div class="g">
+      <div class="temp">‹ 23.0° ›<div><small>OFF</small></div></div>
+      <div class="item"><span class="big">♪</span></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

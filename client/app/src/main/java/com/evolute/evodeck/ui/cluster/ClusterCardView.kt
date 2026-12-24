@@ -1,0 +1,296 @@
+package com.evolute.evodeck.ui.cluster
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.os.SystemClock
+import android.widget.FrameLayout
+import com.evolute.evodeck.ui.cluster.ClusterWidget.Kind
+import kotlin.math.roundToInt
+
+/**
+ * Рисует карточку целиком, кроме движущейся орбиты ([ClusterOrbitPainter]). Один на слой `:cluster` и превью:
+ * размеры — [ClusterCardStyle], тексты — [ClusterCardText].
+ */
+class ClusterCardPainter(private val skin: ClusterSkin = ClusterSkin.DEFAULT) {
+
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+    private val medium = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    private val rect = RectF()
+    private val brakePalette = BrakePalette.of(skin)
+    private val doorPalette = DoorPalette.of(skin)
+    private val brake by lazy { BrakeLampPainter().apply { palette = brakePalette } }
+    private val door by lazy { DoorStatusPainter(doorPalette) }
+    private var glass: Shader? = null
+    private var edge: Shader? = null
+    private var shaderW = 0f
+    private var shaderH = 0f
+    private var shaderAccent = 0
+
+    /** [pulse] — яркость открытых дверей, 1 — без пульсации. */
+    fun draw(c: Canvas, w: Float, h: Float, d: ClusterCardContent, pulse: Float = 1f) {
+        if (w <= 0f || h <= 0f) return
+        val l = ClusterCardStyle.layout(d.kind, w, h, d.sub != null)
+        val accent = skin.kindColor(d.kind)
+        // Цвет события: педаль, рекуперация, открытая дверь.
+        val event = when {
+            d.kind == Kind.BRAKE && (d.brake == BrakeLampState.BRAKE || d.brake == BrakeLampState.REGEN) ->
+                BrakeLamp.color(d.brake, brakePalette)
+            d.kind == Kind.DOORS && d.doors?.anyOpen == true -> DoorStatus.accent(d.doors, d.moving, doorPalette)
+            else -> null
+        }
+        drawGlass(c, w, h, accent, event, pulse)
+        l.art?.let { a ->
+            when (d.kind) {
+                Kind.BRAKE -> brake.drawIcon(c, a.left, a.top, a.width, a.height, d.brake)
+                Kind.DOORS -> door.drawIcon(c, a.left, a.top, a.height, d.doors, d.moving, pulse)
+                else -> Unit
+            }
+        }
+        if (l.labelSize > 0f) drawLabel(c, l, d, accent)
+        drawValue(c, l, d, event)
+        l.bar?.let { drawBar(c, it, d.bar, accent) }
+    }
+
+    private fun drawGlass(c: Canvas, w: Float, h: Float, accent: Int, event: Int?, pulse: Float) {
+        if (glass == null || shaderW != w || shaderH != h || shaderAccent != accent) {
+            glass = LinearGradient(0f, 0f, 0f, h, skin.cardTop, skin.cardBottom, Shader.TileMode.CLAMP)
+            edge = LinearGradient(
+                0f, 0f, w, 0f,
+                intArrayOf(ClusterSkin.withAlpha(accent, 0), ClusterSkin.withAlpha(accent, 0x66), ClusterSkin.withAlpha(accent, 0)),
+                null, Shader.TileMode.CLAMP
+            )
+            shaderW = w; shaderH = h; shaderAccent = accent
+        }
+        val r = ClusterCardStyle.RADIUS
+        rect.set(0.5f, 0.5f, w - 0.5f, h - 0.5f)
+        // Альфа краски умножается на шейдер — держим непрозрачной.
+        fill.color = 0xFF000000.toInt()
+        fill.shader = glass
+        c.drawRoundRect(rect, r, r, fill)
+        fill.shader = null
+        if (event != null) {
+            fill.color = ClusterSkin.withAlpha(event, (0x18 * pulse).roundToInt())
+            c.drawRoundRect(rect, r, r, fill)
+        }
+        stroke.strokeWidth = ClusterCardStyle.BORDER
+        stroke.color = if (event != null) ClusterSkin.withAlpha(event, (0x70 * pulse).roundToInt())
+        else ClusterSkin.withAlpha(skin.outline, 0x3D)
+        c.drawRoundRect(rect, r, r, stroke)
+        // Мягкий блик верхней кромки цветом типа данных.
+        stroke.color = 0xFF000000.toInt()
+        stroke.shader = edge
+        c.drawLine(r, 1.5f, w - r, 1.5f, stroke)
+        stroke.shader = null
+    }
+
+    private fun drawLabel(c: Canvas, l: ClusterCardStyle.Layout, d: ClusterCardContent, accent: Int) {
+        val left = l.textLeft + ClusterCardStyle.TICK_W + ClusterCardStyle.TICK_GAP
+        val avail = l.textRight - left
+        fill.color = accent
+        val cap = l.labelSize * 0.72f
+        rect.set(l.textLeft, l.labelBaseline - cap, l.textLeft + ClusterCardStyle.TICK_W, l.labelBaseline)
+        c.drawRoundRect(rect, 1.5f, 1.5f, fill)
+        text.typeface = medium
+        text.fontFeatureSettings = null
+        text.letterSpacing = 0.05f
+        text.textSize = l.labelSize
+        text.color = skin.muted
+        val variants = d.labels.map { it.uppercase() }
+        val s = variants.firstOrNull { text.measureText(it) <= avail } ?: variants.last()
+        val wide = text.measureText(s)
+        if (wide > avail) text.textSize = l.labelSize * avail / wide
+        c.drawText(s, left, l.labelBaseline, text)
+        text.letterSpacing = 0f
+    }
+
+    private fun main(size: Float) {
+        text.typeface = Typeface.DEFAULT_BOLD
+        text.fontFeatureSettings = "tnum"
+        text.textSize = size
+    }
+
+    private fun unit(size: Float) {
+        text.typeface = medium
+        text.textSize = size * ClusterCardStyle.UNIT_K
+    }
+
+    /** Ширина «число + единица» при кегле 100. */
+    private fun width100(raw: String): Float {
+        val v = ClusterCardText.split(raw)
+        main(100f)
+        val m = text.measureText(v.main)
+        if (v.unit.isEmpty()) return m
+        unit(100f)
+        return m + 100f * ClusterCardStyle.UNIT_GAP_K + text.measureText(v.unit)
+    }
+
+    private fun drawValue(c: Canvas, l: ClusterCardStyle.Layout, d: ClusterCardContent, event: Int?) {
+        // Узкие «Тормоз»/«Двери»: одна строка, коротко — главное (состояние стопов, замок не нужен).
+        val brakeNote = d.sub.takeIf { d.kind == Kind.BRAKE }
+        val variants = if (l.centered && brakeNote != null) listOf("${d.values.first()} · $brakeNote", brakeNote) else d.values
+        var subW = 0f
+        if (l.subInline && d.sub != null) {
+            subPaint(l.subSize)
+            subW = text.measureText(d.sub) + 16f
+        }
+        // Для картинок строка фиксирована, место под вторую не зависит от числа.
+        val avail = (l.textWidth - subW).coerceAtLeast(l.textWidth * 0.4f)
+        val sample = width100(ClusterCardText.sample(d.kind))
+        fun sizeOf(s: String) = minOf(l.valueSize, 100f * avail / maxOf(sample, width100(s), 1f))
+        val enough = minOf(ClusterCardStyle.READABLE_VALUE, l.valueSize)
+        val s = variants.firstOrNull { sizeOf(it) >= enough - 0.01f } ?: variants.maxByOrNull { sizeOf(it) }!!
+        val size = sizeOf(s)
+        val v = ClusterCardText.split(s)
+        val color = when {
+            event != null -> event
+            d.muted -> skin.muted
+            else -> FG
+        }
+        // Меньший кегль остаётся на середине строки, а не прилипает к низу.
+        val y = l.valueBaseline - (l.valueSize - size) * 0.355f
+        val x = if (l.centered) l.textLeft + (l.textWidth - width100(s) * size / 100f) / 2f else l.textLeft
+        main(size)
+        text.color = color
+        c.drawText(v.main, x, y, text)
+        if (v.unit.isNotEmpty()) {
+            val ux = x + text.measureText(v.main) + size * ClusterCardStyle.UNIT_GAP_K
+            unit(size)
+            text.color = skin.muted
+            c.drawText(v.unit, ux, y, text)
+        }
+        if (l.subSize <= 0f || d.sub == null) return
+        subPaint(l.subSize)
+        text.color = if (d.kind == Kind.BRAKE) BrakeLamp.noteColor(d.sub, brakePalette) else skin.muted
+        val sw = text.measureText(d.sub)
+        val room = if (l.subInline) subW else l.textWidth
+        if (sw > room) text.textSize = l.subSize * room / sw
+        c.drawText(d.sub, if (l.subInline) l.textRight - text.measureText(d.sub) else l.textLeft, l.subBaseline, text)
+    }
+
+    private fun subPaint(size: Float) {
+        text.typeface = medium
+        text.fontFeatureSettings = "tnum"
+        text.textSize = size
+    }
+
+    private fun drawBar(c: Canvas, b: ClusterCardStyle.Box, fraction: Float?, color: Int) {
+        val r = b.height / 2f
+        fill.color = OrbitPalette.of(skin).line
+        rect.set(b.left, b.top, b.right, b.bottom)
+        c.drawRoundRect(rect, r, r, fill)
+        val f = fraction ?: return
+        if (f <= 0f) return
+        fill.color = ClusterOrbit.withAlpha(color, 0xD9)
+        rect.right = b.left + (b.width * f.coerceAtMost(1f)).coerceAtLeast(b.height)
+        c.drawRoundRect(rect, r, r, fill)
+    }
+
+    private companion object {
+        const val FG = 0xFFEEF2FF.toInt()
+    }
+}
+
+/**
+ * Карточка в окне приборки (`:cluster`). Орбита — дочерний [ClusterOrbitView]: её кадры не перерисовывают текст.
+ * Двери пульсируют, только пока что-то открыто и [animated]. Касаний не принимает.
+ */
+class ClusterCardView(
+    context: Context,
+    kind: Kind,
+    private val animated: Boolean,
+    skin: ClusterSkin
+) : FrameLayout(context) {
+
+    private val painter = ClusterCardPainter(skin)
+    private val orbit: ClusterOrbitView? = ClusterOrbit.styleFor(kind)?.let {
+        ClusterOrbitView(context, it, skin.kindColor(kind), ClusterOrbit.phaseOffsetMs(kind), animated, OrbitPalette.of(skin))
+    }
+    private var attached = false
+    private var visibleNow = false
+    private var pulsing = false
+    private val tick = Runnable { onTick() }
+
+    var content: ClusterCardContent = ClusterCardContent(kind)
+        set(value) {
+            orbit?.gauge = value.gauge
+            if (field == value) return
+            field = value
+            contentDescription = value.description
+            invalidate()
+            updateLoop()
+        }
+
+    init {
+        setWillNotDraw(false)
+        isClickable = false
+        isFocusable = false
+        contentDescription = content.description
+        orbit?.let {
+            it.gauge = if (it.style == ClusterOrbit.Style.ICON) ClusterOrbit.NO_DATA else null
+            addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val o = orbit ?: return
+        val w = right - left
+        val h = bottom - top
+        if (o.style == ClusterOrbit.Style.HALO) {
+            o.layout(0, 0, w, h)
+            return
+        }
+        // Нет места под значок — его нет вовсе: значение важнее.
+        val a = ClusterCardStyle.layout(content.kind, w.toFloat(), h.toFloat()).art
+        if (a == null) o.layout(0, 0, 0, 0)
+        else o.layout(a.left.roundToInt(), a.top.roundToInt(), a.right.roundToInt(), a.bottom.roundToInt())
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        painter.draw(
+            canvas, width.toFloat(), height.toFloat(), content,
+            if (pulsing) DoorStatus.pulse(SystemClock.uptimeMillis()) else 1f
+        )
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        attached = true
+        updateLoop()
+    }
+
+    override fun onDetachedFromWindow() {
+        attached = false
+        updateLoop()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        visibleNow = isVisible
+        updateLoop()
+    }
+
+    private fun updateLoop() {
+        val want = attached && visibleNow && content.kind == Kind.DOORS && DoorStatus.pulses(content.doors, animated)
+        if (want == pulsing) return
+        pulsing = want
+        if (want) postOnAnimation(tick) else {
+            removeCallbacks(tick)
+            invalidate()
+        }
+    }
+
+    private fun onTick() {
+        if (!pulsing) return
+        invalidate()
+        postOnAnimationDelayed(tick, DoorStatus.FRAME_MS)
+    }
+}

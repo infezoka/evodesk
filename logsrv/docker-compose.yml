@@ -1,0 +1,15 @@
+# Хост логов (192.0.2.20). Сервис отдаёт HTTP в LAN; TLS делает Traefik на .16.
+# Порт LOG_BACKEND_PORT доступен только по локальной сети — наружу не выставляй.
+services:
+  log:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      LOG_DATA_DIR: /data/logs
+      LOG_VOICE_DIR: /data/voice
+      LOG_LEARNED_DIR: /data/learned
+    volumes:
+      - ./data:/data
+    ports:
+      - "${LOG_BACKEND_PORT:-8080}:8080"

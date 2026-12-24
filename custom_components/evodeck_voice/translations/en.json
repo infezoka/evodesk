@@ -1,0 +1,34 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "EvoDeck Voice",
+        "description": "Connect to the EvoDeck relay. Site ID and HA token come from `voiceadmin.py secrets` on the server.",
+        "data": {
+          "base_url": "Server",
+          "site_id": "Site ID",
+          "ha_token": "HA token",
+          "allow_open": "Allow opening windows/sunroof",
+          "parked_entity": "Parked entity (optional)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect: check server, site id and HA token"
+    },
+    "abort": {
+      "already_configured": "This site is already configured"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "EvoDeck Voice",
+        "data": {
+          "allow_open": "Allow opening windows/sunroof",
+          "parked_entity": "Parked entity (optional)"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,187 @@
+
+===== power =====
+  mWakefulness=Awake
+  mWakefulnessChanging=false
+  mLastScreenBrightnessBoostTime=0 (39203281 ms ago)
+  mScreenBrightnessBoostInProgress=false
+  mScreenBrightnessModeSetting=1
+  mScreenBrightnessOverrideFromWindowManager=NaN
+  mDozeScreenBrightnessOverrideFromDreamManager=-1
+  mScreenBrightnessSettingMinimumFloat=0.035433073
+  mScreenBrightnessSettingMaximumFloat=1.0
+  mScreenBrightnessSettingDefaultFloat=0.39763778
+    adjust_brightness_disabled=true
+    adjust_brightness_factor=0.5
+    adjust_brightness_disabled=true
+    adjust_brightness_factor=1.0
+    adjust_brightness_disabled=true
+    adjust_brightness_factor=1.0
+    adjust_brightness_disabled=true
+    adjust_brightness_factor=1.0
+
+
+===== display =====
+  mMinimumBrightnessCurve=[(0.0, 0.0), (2000.0, 50.0), (4000.0, 90.0)]
+    mState=ON
+    mBrightnessState=0.39763778
+    mState=ON
+    mBrightnessState=NaN
+  BrightnessObserver
+    mBrightness: 102
+  mPendingRequestLocked=policy=BRIGHT, useProximitySensor=false, screenBrightnessOverride=NaN, useAutoBrightness=true, screenAutoBrightnessAdjustmentOverride=NaN, screenLowPowerBrightnessFactor=1.0, blockScreenOn=false, lowPowerMode=false, boostScreenBrightness=false, dozeScreenBrightness=NaN, dozeScreenState=UNKNOWN
+  mScreenBrightnessDozeConfig=0.0
+  mScreenBrightnessDimConfig=0.05
+  mScreenBrightnessDefault=0.39763778
+  mScreenBrightnessForVrRangeMinimum=0.307087
+  mScreenBrightnessForVrRangeMaximum=1.0
+  mScreenBrightnessForVrDefault=0.33464
+  mUseSoftwareAutoBrightnessConfig=true
+  mAllowAutoBrightnessWhileDozingConfig=false
+  mSkipScreenOnBrightnessRamp=false
+  mBrightnessBucketsInDozeConfig=false
+  mPowerRequest=policy=BRIGHT, useProximitySensor=false, screenBrightnessOverride=NaN, useAutoBrightness=true, screenAutoBrightnessAdjustmentOverride=NaN, screenLowPowerBrightnessFactor=1.0, blockScreenOn=false, lowPowerMode=false, boostScreenBrightness=false, dozeScreenBrightness=NaN, dozeScreenState=UNKNOWN
+  mLastUserSetScreenBrightnessFloat=0.0
+  mPendingScreenBrightnessSettingFloat=NaN
+  mTemporaryScreenBrightnessFloat=NaN
+  mAutoBrightnessAdjustment=0.0
+  mBrightnessReason=manual
+  mTemporaryAutoBrightnessAdjustment=NaN
+  mPendingAutoBrightnessAdjustment=NaN
+  mScreenBrightnessForVrFloat=0.33464
+  mAppliedAutoBrightness=false
+  mAppliedScreenBrightnessOverride=false
+  mAppliedTemporaryBrightness=false
+  mScreenBrightnessRampAnimator.isAnimating()=false
+  mScreenState=ON
+  mScreenBrightness=0.39763778
+Automatic Brightness Controller Configuration:
+  mScreenBrightnessRangeMinimum=0.035433073
+  mScreenBrightnessRangeMaximum=1.0
+Automatic Brightness Controller State:
+  mScreenAutoBrightness=NaN
+  mBrightnessAdjustmentSamplePending=false
+  mBrightnessAdjustmentSampleOldLux=0.0
+  mBrightnessAdjustmentSampleOldBrightness=0.0
+  mAutoBrightnessAdjustment=0.0
+  mUserBrightness=-1.0
+BrightnessTracker state:
+  mLastBrightness=-1.0
+  mWriteBrightnessTrackerStateScheduled=false
+  BrightnessConfigurations:
+
+
+===== windows =====
+  Window #0 Window{cd9b080 u0 Toast}:
+    mAttrs={(0,24)(wrapxwrap) gr=BOTTOM CENTER sim={adjust=pan} ty=TOAST fmt=TRANSLUCENT wanim=0x1030004
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #1 Window{e4ff2f1 u0 EdgeBackGestureHandler0}:
+    mAttrs={(0,47)(70x170) gr=TOP LEFT CENTER sim={adjust=pan} ty=NAVIGATION_BAR_PANEL fmt=TRANSLUCENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #2 Window{ba4e2d6 u0 SystemUIOverlayWindow}:
+    mAttrs={(0,0)(fillxfill) gr=TOP CENTER_VERTICAL sim={adjust=resize} layoutInDisplayCutoutMode=always ty=NAVIGATION_BAR_PANEL fmt=TRANSLUCENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #3 Window{86a471c u0 BottomCarSystemBar}:
+    mAttrs={(0,0)(fillx100) gr=BOTTOM CENTER_VERTICAL sim={adjust=pan} ty=NAVIGATION_BAR_PANEL fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #4 Window{56f0b84 u0 TopCarSystemBar}:
+    mAttrs={(0,0)(fillx100) gr=TOP CENTER_VERTICAL sim={adjust=pan} ty=2041 fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #5 Window{a3406a6 u0 com.example.fullscreen}:
+    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} layoutInDisplayCutoutMode=always ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #6 Window{4dd182e u0 com.example.fullscreen}:
+    mAttrs={(0,0)(53x107) gr=START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #7 Window{748a98a u0 com.example.fullscreen}:
+    mAttrs={(0,0)(53x107) gr=END CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #8 Window{9a03852 u0 com.zjinnova.zlink}:
+    mAttrs={(0,100)(wrapxwrap) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSPARENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #9 Window{84581a1 u0 com.example.fullscreen}:
+    mAttrs={(53,417)(1054xwrap) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #10 Window{a35e34d u0 com.example.fullscreen}:
+    mAttrs={(0,70)(640x356) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #11 Window{d01fc7a u0 su.dsr.f515radio}:
+    mAttrs={(1117,508)(wrapxwrap) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #12 Window{c42baa1 u0 InputMethod}:
+    mAttrs={(0,0)(fillxwrap) gr=BOTTOM CENTER_VERTICAL sim={adjust=pan forwardNavigation} ty=INPUT_METHOD fmt=TRANSPARENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #13 Window{c7a18e u0 com.evolute.evodeck/com.evolute.evodeck.DashboardActivity}:
+    mAttrs={(0,0)(fillxfill) sim={adjust=pan forwardNavigation} ty=BASE_APPLICATION wanim=0x10302fe
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #14 Window{29bbf79 u0 com.evolute.evodeck/com.evolute.evodeck.ui.home.HomeActivity}:
+    mAttrs={(0,0)(fillxfill) sim={adjust=pan forwardNavigation} ty=BASE_APPLICATION wanim=0x10302fe
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #15 Window{a9c3067 u0 com.seres.launcher/com.seres.launcher.allapppage.AppListActivity}:
+    mAttrs={(0,0)(fillxfill) sim={adjust=pan forwardNavigation} ty=BASE_APPLICATION fmt=TRANSPARENT wanim=0x10302fe
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #16 Window{7cd920c u0 com.seres.launcher.SeresLauncher.GlobalGestureDisable}:
+    mAttrs={(0,0)(fillxfill) sim={adjust=nothing forwardNavigation} ty=BASE_APPLICATION fmt=TRANSPARENT wanim=0x10302fe
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #17 Window{746c723 u0 uk.wnvd.iskyscanner/uk.wnvd.iskyscanner.MainActivity}:
+    mAttrs={(0,0)(fillxfill) sim={adjust=pan forwardNavigation} ty=BASE_APPLICATION wanim=0x10302fe
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #18 Window{3b14ba2 u0 com.seres.livewallpaper.SeresLiveWallPaper}:
+    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER layoutInDisplayCutoutMode=always ty=WALLPAPER fmt=RGBX_8888 wanim=0x103030e
+    mHasSurface=true isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #19 Window{5b41eb u0 com.seres.dialer}:
+    mAttrs={(896,72)(320x336) gr=TOP START CENTER sim={adjust=pan} ty=2039 fmt=TRANSPARENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #20 Window{f027d88 u0 com.seres.media.listen}:
+    mAttrs={(936,124)(240x232) gr=TOP START CENTER sim={adjust=pan} ty=2039 fmt=TRANSPARENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #21 Window{725dcb6 u0 User cluster gauge}:
+    mAttrs={(820,50)(460x430) gr=TOP LEFT CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #22 Window{27a189d u0 ClusterTurnGlow}:
+    mAttrs={(0,0)(fillxfill) gr=TOP LEFT CENTER sim={adjust=pan} layoutInDisplayCutoutMode=shortEdges ty=APPLICATION_OVERLAY fmt=TRANSLUCENT alpha=0.72
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #23 Window{872ad3a u0 com.example.fullscreen}:
+    mAttrs={(950,378)(208x64) gr=TOP LEFT CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #24 Window{f7624ad u0 com.example.fullscreen}:
+    mAttrs={(121,17)(55x55) gr=TOP LEFT CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #25 Window{c776060 u0 com.example.fullscreen}:
+    mAttrs={(422,178)(80x80) gr=TOP LEFT CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #26 Window{f5ff779 u0 com.ts.car.clustercomm.projectionservice}:
+    mAttrs={(0,0)(1x1) gr=TOP START CENTER sim={adjust=pan} ty=PHONE
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+
+
+===== a11y =====
+===== dimmer =====
+
+
