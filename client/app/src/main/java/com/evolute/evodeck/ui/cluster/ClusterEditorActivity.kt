@@ -447,8 +447,10 @@ private fun EditorScreen() {
             onDismiss = { addPicker = false },
             onPick = { kind ->
                 addPicker = false
+                val rect = if (kind == ClusterWidget.Kind.TACHO) ClusterLayoutStore.TACHO_RECT
+                else ClusterArrange.slotFor(items, scale)
                 val w = ClusterWidget(
-                    "${kind.name.lowercase()}_${System.currentTimeMillis() % 100000}", kind, ClusterArrange.slotFor(items, scale)
+                    "${kind.name.lowercase()}_${System.currentTimeMillis() % 100000}", kind, rect
                 )
                 if (commit(items + w)) {
                     selected = w.id
@@ -511,7 +513,8 @@ private fun EditorScreen() {
                         // Не помещается по ширине — карточка растёт: нечитаемое значение хуже сдвига края.
                         val updated = items[i].copy(
                             kind = kind, animated = ClusterWidget.defaultAnimated(kind),
-                            rect = ClusterArrange.fit(kind, items[i].rect, scale)
+                            rect = if (kind == ClusterWidget.Kind.TACHO) ClusterLayoutStore.TACHO_RECT
+                            else ClusterArrange.fit(kind, items[i].rect, scale)
                         )
                         val candidate = items.toMutableList().also { it[i] = updated }
                         if (check(candidate).ok && store.save(candidate)) {
@@ -740,7 +743,7 @@ private val ADD_PALETTE = listOf(
     ClusterWidget.Kind.BATTERY, ClusterWidget.Kind.TEMP,
     ClusterWidget.Kind.VOLTAGE, ClusterWidget.Kind.CLIMATE,
     ClusterWidget.Kind.BRAKE, ClusterWidget.Kind.DOORS,
-    ClusterWidget.Kind.RPM, ClusterWidget.Kind.COOLANT,
+    ClusterWidget.Kind.RPM, ClusterWidget.Kind.TACHO, ClusterWidget.Kind.COOLANT,
     ClusterWidget.Kind.ENERGY, ClusterWidget.Kind.CAMERA
 )
 

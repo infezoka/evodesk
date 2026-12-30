@@ -12,6 +12,7 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.Icon
 import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
@@ -21,6 +22,7 @@ import android.view.View
 import android.view.WindowManager
 import com.evolute.evodeck.core.Journal
 import com.evolute.evodeck.core.VehicleGateway
+import com.evolute.evodeck.core.VehicleBus
 import com.evolute.evodeck.ui.home.HomeActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -77,10 +79,13 @@ class ScreenDimService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var gearJob: Job? = null
-    /** Последний разбор vehicle.json (читается в IO, используется в main). */
-    @Volatile private var fileGear: FileGear? = null
+    /** Последний кадр шины для заднего хода. */
+    @Volatile private var busGear: BusGear? = null
+    private var busSub: AutoCloseable? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val reverseCheck = Runnable { onGearTick() }
 
-    private class FileGear(val mtime: Long, val selector: Int?, val reverse: Int?)
+    private class BusGear(val receivedAtMs: Long, val selector: Int?, val reverse: Int?)
 
     override fun onCreate() {
         super.onCreate()
@@ -308,6 +313,9 @@ class ScreenDimService : Service() {
 
     override fun onDestroy() {
         gearJob = null
+        mainHandler.removeCallbacks(reverseCheck)
+        busSub?.close()
+        busSub = null
         scope.cancel()
         detach()
         winCtx = null
@@ -323,9 +331,8 @@ class ScreenDimService : Service() {
     // ------------------------------------------------------------ задний ход
 
     /**
-     * Следит за R: подписка на [VehicleGateway.state] (мгновенно, если поток в этом
-     * процессе) и лёгкий опрос `vehicle.json` раз в [ScreenDim.REVERSE_POLL_MS]
-     * (stat, разбор только при смене mtime) — если поток ведёт `:cluster`.
+     * Следит за R: подписка на [VehicleGateway.state] (если поток в этом процессе)
+     * и RAM-шину [VehicleBus] (если поток ведёт другой процесс). Файл не используется.
      * Поток данных не запускается. Любая ошибка — «нет данных», окно как обычно.
      */
     private fun watchGear() {
@@ -335,41 +342,37 @@ class ScreenDimService : Service() {
                 runCatching { VehicleGateway.state.collect { onGearTick() } }
                     .onFailure { if (it !is CancellationException) Journal.err("ScreenDim gear state", it) }
             }
-            val file = File(filesDir, "vehicle.json")
-            while (isActive) {
-                fileGear = withContext(Dispatchers.IO) { readFileGear(file, fileGear) }
-                onGearTick()
-                delay(ScreenDim.REVERSE_POLL_MS)
+            busSub?.close()
+            busSub = VehicleBus.subscribe { f ->
+                val (sel, rev) = ScreenDim.gearFromSnapshot(f.json)
+                busGear = BusGear(f.receivedAtMs, sel, rev)
+                mainHandler.post { if (gearJob != null) onGearTick() }
             }
         }
     }
-
-    private fun readFileGear(file: File, prev: FileGear?): FileGear? = runCatching {
-        val mtime = file.lastModified()
-        when {
-            mtime <= 0L -> null
-            prev != null && prev.mtime == mtime -> prev
-            else -> {
-                val (sel, rev) = ScreenDim.gearFromSnapshot(file.readText())
-                FileGear(mtime, sel, rev)
-            }
-        }
-    }.getOrNull()
 
     private fun currentReverse(): Boolean = runCatching {
         val s = VehicleGateway.state.value
         val proc = s.receivedAtMs?.let {
             ScreenDim.GearSample(s.gearSelector, s.reverse, SystemClock.elapsedRealtime() - it)
         }
-        val fg = fileGear
-        val file = fg?.let {
-            ScreenDim.GearSample(it.selector, it.reverse, System.currentTimeMillis() - it.mtime)
+        val bg = busGear
+        val bus = bg?.let {
+            ScreenDim.GearSample(it.selector, it.reverse, SystemClock.elapsedRealtime() - it.receivedAtMs)
         }
-        ScreenDim.reverseActive(proc, file)
+        ScreenDim.reverseActive(proc, bus)
     }.getOrDefault(false)
 
     /** Главный поток. Окно трогаем только при смене R. */
     private fun onGearTick() {
+        mainHandler.removeCallbacks(reverseCheck)
+        val at = listOfNotNull(VehicleGateway.state.value.receivedAtMs, busGear?.receivedAtMs).maxOrNull()
+        if (at != null) {
+            val age = SystemClock.elapsedRealtime() - at
+            if (age <= ScreenDim.REVERSE_STALE_MS) {
+                mainHandler.postDelayed(reverseCheck, (ScreenDim.REVERSE_STALE_MS - age + 1).coerceAtLeast(50L))
+            }
+        }
         val r = currentReverse()
         if (r == reverseHidden) return
         reverseHidden = r

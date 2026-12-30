@@ -304,11 +304,11 @@ object ScreenDim {
 
     // ------------------------------------------------------------ задний ход
 
-    /** Данные старше этого считаем «нет данных» (vehicle.json пишется ~1 Гц). */
+    /** Данные старше этого считаем «нет данных». */
     const val REVERSE_STALE_MS = 5_000L
 
-    /** Период опроса vehicle.json сервисом (поток может жить в процессе `:cluster`). */
-    const val REVERSE_POLL_MS = 400L
+    /** Период обновления слоя/шины — 0,25 с. */
+    const val REVERSE_POLL_MS = 250L
 
     /**
      * Снимок передачи из одного источника: [selector] `0x21400149`, [reverse]
@@ -338,7 +338,7 @@ object ScreenDim {
     private val GEAR_SEL_RE = Regex("\"gearSel\"\\s*:\\s*(-?\\d+)")
     private val REVERSE_RE = Regex("\"reverse\"\\s*:\\s*(-?\\d+)")
 
-    /** `gearSel`/`reverse` из vehicle.json (нет ключа — null). Без org.json — для JVM-тестов. */
+    /** `gearSel`/`reverse` из кадра/снимка (нет ключа — null). Без org.json — для JVM-тестов. */
     fun gearFromSnapshot(json: String): Pair<Int?, Int?> =
         GEAR_SEL_RE.find(json)?.groupValues?.get(1)?.toIntOrNull() to
             REVERSE_RE.find(json)?.groupValues?.get(1)?.toIntOrNull()

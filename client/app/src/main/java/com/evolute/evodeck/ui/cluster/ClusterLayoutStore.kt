@@ -32,6 +32,8 @@ data class ClusterWidget(
         CLOCK, SPEED, POWER, BATTERY, TEMP, VOLTAGE, CLIMATE, RANGE, CONSUMPTION,
         /** Индикатор EvoDeck для тормоза/рекуперации (две задние фары), см. BrakeLampView. */
         BRAKE,
+        /** Тахометр: обороты + температура ОЖ + индикатор тормоза. */
+        TACHO,
         /** Обороты ДВС (0x2140016c, подтверждены) и температура ОЖ (кандидаты, не подтверждены). */
         RPM, COOLANT,
         /** ДВС/генератор и рекуперация в кВт (для PHEV). */
@@ -67,7 +69,7 @@ data class ClusterWidget(
         }
 
         /** Есть ли у типа движение (значок или пульсация дверей) — имеет ли смысл «Анимация». */
-        fun hasMotion(kind: Kind): Boolean = kind == Kind.DOORS || ClusterGlyph.motionOf(kind) != null
+        fun hasMotion(kind: Kind): Boolean = kind == Kind.DOORS || kind == Kind.TACHO || ClusterGlyph.motionOf(kind) != null
 
         /** Типы, у которых движение было до [MOTION_VERSION]: их сохранённый флаг — выбор человека. */
         private val MOVED_BEFORE = setOf(
@@ -209,6 +211,9 @@ class ClusterLayoutStore(context: Context, profileId: String? = null) {
 
         /** Место дверей в раскладке по умолчанию: справа от тормоза, ниже звонка. */
         val DOORS_RECT = Zone(988, 432, 1230, 480)
+
+        /** Позиция тахометра по умолчанию: правая часть приборки, 352×340. */
+        val TACHO_RECT = Zone(880, 70, 1232, 410)
 
         /**
          * Место обложки трека: нижняя левая разрешённая зона `0…520 × 390…480`, под картой

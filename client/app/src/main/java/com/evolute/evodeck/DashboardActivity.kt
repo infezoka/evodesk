@@ -2873,6 +2873,10 @@ class DashboardActivity : ComponentActivity() {
         }, ids.orEmpty(), masked)
         val extras = ArrayList<File>()
         extras += sys
+        com.evolute.evodeck.core.VehicleBus.latestJson()?.let { json ->
+            val f = File(dir, "vehicle.json")
+            if (runCatching { f.writeText(json) }.isSuccess) extras += f
+        }
         // Сбор зовёт наши же скрипты: свежие после обновления раскладываем один раз, а не на каждую команду.
         if (ids != null) runCatching { adbShell.shell(com.evolute.evodeck.core.Deadline.after(8_000L), "true") }
         extras += com.evolute.evodeck.core.DeviceDiag.collect(dir, stamp, ids, masked) { cmd, ms -> diag.ask(cmd, ms) }
