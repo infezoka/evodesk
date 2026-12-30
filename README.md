@@ -167,24 +167,100 @@ DoIP/UDS (`Doip.kt`/`Recipe.kt`), далее команды идут по loopba
 
 ## Сборка
 
-JDK 17 (Temurin). Путь к JDK задан в `client/gradle.properties`
-(`org.gradle.java.home`).
+### Общие требования
 
-```
+- JDK 17; путь задаётся через `JAVA_HOME` (или `EVODECK_JAVA_HOME`). Обёртки
+  `gradlew.bat`/`gradlew` дополнительно ищут JDK 17 в типовых местах установки;
+  в `gradle.properties` абсолютных путей ОС нет.
+- Android SDK: `platforms;android-34`, `build-tools` 34.x, `platform-tools`.
+  Путь — `ANDROID_HOME`/`ANDROID_SDK_ROOT` или `client/local.properties`
+  (`sdk.dir=...`, файл не коммитится).
+- Android NDK r27c+ — только для пересборки нативных `.so`/инжекторов.
+  Путь — `ANDROID_NDK_BIN` (каталог `toolchains/llvm/prebuilt/<host>/bin`) или
+  `ANDROID_NDK_HOME`; на Linux также ищется в `$ANDROID_HOME/ndk/*`.
+- Gradle-обёртка в репозитории: `client/gradlew.bat` (Windows),
+  `client/gradlew` (Linux). Версия Gradle — 8.7, скачивается wrapper'ом.
+- Ключ подписи `client/keystore.properties` / `.jks` в git не хранится.
+
+### Windows
+
+Если JDK 17 установлен в типовое место (Eclipse Adoptium, Microsoft, Zulu,
+Corretto и др.), `gradlew.bat` найдёт его сам. Явно задать путь можно через
+`JAVA_HOME` или `EVODECK_JAVA_HOME`.
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-17..."
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
 cd client
-gradlew.bat :app:testDebugUnitTest :app:testReleaseUnitTest --no-daemon
-gradlew.bat assembleDebug      # test-канал
-gradlew.bat assembleRelease    # release-канал
+.\gradlew.bat :app:testDebugUnitTest :app:testReleaseUnitTest --no-daemon
+.\gradlew.bat assembleDebug
+.\gradlew.bat assembleRelease
 ```
+
+Нативные части (`.ps1` подбирают `javac`, `d8.bat`, NDK `*.cmd`):
+
+```powershell
+.\native\build-native.ps1
+.\native\build-inject.ps1
+.\native\build-bardim.ps1
+.\native\build-carvoice.ps1
+.\native\build-voice.ps1
+```
+
+Релиз с проверками: `.\scripts\release.ps1` (при необходимости сам пересобирает
+`evo.dex`, проверяет подпись и `sha256`).
+
+### Linux
+
+Установить JDK 17 и Android SDK (`platforms;android-34`, `build-tools;34.0.0`,
+`platform-tools`), например:
+
+```bash
+sudo apt install openjdk-17-jdk-headless
+# Android SDK 34 / build-tools 34.0.0 / NDK r27c — через sdkmanager либо пакеты:
+# google-android-platform-34-installer
+# google-android-build-tools-34.0.0-installer
+# google-android-ndk-r27c-installer   # нужен только для native/build-*.sh
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+export ANDROID_HOME=/usr/lib/android-sdk
+export PATH="$JAVA_HOME/bin:$PATH"
+# или: echo 'sdk.dir=/usr/lib/android-sdk' > client/local.properties
+```
+
+Сборка:
+
+```bash
+cd client
+./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest --no-daemon
+./gradlew assembleDebug      # app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleRelease    # без ключа: app/build/outputs/apk/release/app-release-unsigned.apk
+```
+
+Нативные части (Linux-аналоги: `d8`, `aapt2`, `apksigner` без расширений;
+NDK clang без `.cmd`):
+
+```bash
+./native/build-native.sh
+./native/build-inject.sh
+./native/build-bardim.sh
+./native/build-carvoice.sh
+./native/build-voice.sh
+```
+
+Релиз с проверками: `./scripts/release.sh`; для локальной debug-подписи —
+`./scripts/release.sh --allow-debug`. Без ключа `assembleRelease` даёт
+неподписанный APK, который подходит только для локальной проверки.
+
+### Нативные ассеты и подпись
+
+Нативный `evo.dex` собирается отдельно (`native/build-native.ps1` /
+`native/build-native.sh`) и лежит в `client/app/src/main/assets/evodeck/evo.dex`.
+`native/dex-manifest.ps1` / `native/lib.sh` считают одинаковый SHA-256
+(`native/evo.dex.src.sha256`), скрипт релиза не даст собрать APK со старым dex.
+Нативные инжектор и хуки собираются NDK (см. `native/inject/`) через
+`native/build-*.ps1` (Windows) или `native/build-*.sh` (Linux).
 
 APK: `client/app/build/outputs/apk/<debug|release>/`.
-Для релиза с проверками и публикацией: `scripts/release.ps1` (при необходимости
-сам пересобирает `evo.dex`, проверяет подпись и `sha256`).
-
-Нативный `evo.dex` собирается отдельно (`native/build-native.ps1`) и лежит в
-`client/app/src/main/assets/evodeck/evo.dex`; `native/dex-manifest.ps1` сверяет
-SHA-256 исходников (`native/evo.dex.src.sha256`), `scripts/release.ps1` не даст
-собрать APK со старым dex. Нативные инжектор и хуки собираются NDK (см. `native/inject/`).
 
 ## Сервер логов (logsrv)
 

@@ -1,0 +1,29 @@
+#!/bin/sh
+# Unix-лаунчер Gradle wrapper (Linux/macOS). Аналог gradlew.bat для Windows.
+set -eu
+
+APP_HOME=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -n "${JAVA_HOME:-}" ]; then
+    JAVACMD="$JAVA_HOME/bin/java"
+    if [ ! -x "$JAVACMD" ]; then
+        echo "ERROR: JAVA_HOME задан, но $JAVACMD не исполняется. Нужен JDK 17." >&2
+        exit 1
+    fi
+else
+    JAVACMD=$(command -v java 2>/dev/null || true)
+    if [ -z "$JAVACMD" ]; then
+        echo "ERROR: java не найден. Установите JDK 17 и задайте JAVA_HOME." >&2
+        exit 1
+    fi
+fi
+
+CLASSPATH="$APP_HOME/gradle/wrapper/gradle-wrapper.jar"
+if [ ! -f "$CLASSPATH" ]; then
+    echo "ERROR: не найден $CLASSPATH" >&2
+    exit 1
+fi
+
+exec "$JAVACMD" ${DEFAULT_JVM_OPTS:-} ${JAVA_OPTS:-} ${GRADLE_OPTS:-} \
+    "-Dorg.gradle.appname=gradlew" \
+    -classpath "$CLASSPATH" \
+    org.gradle.wrapper.GradleWrapperMain "$@"

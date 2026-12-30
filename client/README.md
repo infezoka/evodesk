@@ -7,18 +7,36 @@ Kotlin + Jetpack Compose (Material3). Один экран `DashboardActivity`, �
 
 ## Требования
 
-- JDK 17 (Temurin). Путь задан в `gradle.properties` → `org.gradle.java.home`.
-- Android SDK (compileSdk 34, minSdk 26, targetSdk 34).
-- Сборка только через `gradlew.bat` (wrapper в репозитории).
+- JDK 17 (Temurin). Выбирается через `JAVA_HOME` (или `EVODECK_JAVA_HOME`);
+  обёртки `gradlew.bat`/`gradlew` также ищут JDK 17 в типовых местах установки.
+- Android SDK (compileSdk 34, minSdk 26, targetSdk 34), `ANDROID_HOME` /
+  `ANDROID_SDK_ROOT` или `client/local.properties` (`sdk.dir=...`).
+- Launcher в репозитории: `gradlew.bat` (Windows), `./gradlew` (Linux).
+- Для нативных ассетов — NDK r27c+ (`ANDROID_NDK_BIN` / `ANDROID_NDK_HOME`).
+- `compileSdk 34` требует `platforms;android-34` и `build-tools` 34.x.
 
 ## Сборка
 
+Windows:
 ```
+gradlew.bat :app:testDebugUnitTest :app:testReleaseUnitTest --no-daemon
 gradlew.bat assembleDebug      # CHANNEL=test
-gradlew.bat assembleRelease    # CHANNEL=release (без подписи — добавить signingConfig)
+gradlew.bat assembleRelease    # без ключа — unsigned APK
 ```
 
-APK: `app/build/outputs/apk/<debug|release>/`.
+Linux:
+```
+./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest --no-daemon
+./gradlew assembleDebug
+./gradlew assembleRelease
+```
+
+APK: `app/build/outputs/apk/<debug|release>/`. Без `client/keystore.properties`
+release остаётся неподписанным (`app-release-unsigned.apk`) — годится только для
+локальной проверки.
+
+Нативные скрипты: Windows — `native/build-*.ps1`, Linux — `native/build-*.sh`
+(подробности и команды в корневом `README.md`).
 
 ## Структура
 
@@ -45,6 +63,10 @@ assets/evodeck/ — apply-скрипты (*.sh), evo.dex, нативные ин�
 и в APK не нужны; при смене версии `stage()` удаляет только файлы ассетов прошлых
 версий, статусы и флаги сохраняются.
 
-Нативный `evo.dex` собирается `native/build-native.ps1` (javac + d8) и уже лежит
-в `assets/evodeck/evo.dex`. Ptrace-инжектор и `.so`-хуки собираются NDK
-(`native/inject/`). Внешние JS-инжекторы не используются.
+Нативный `evo.dex` собирается `native/build-native.ps1` (Windows) или
+`native/build-native.sh` (Linux) — javac + d8; уже лежит в
+`assets/evodeck/evo.dex`. Ptrace-инжектор и `.so`-хуки собираются NDK
+(`native/inject/`) через `native/build-*.ps1` / `native/build-*.sh`.
+Внешние JS-инжекторы не используются.
+
+Release на Windows: `scripts/release.ps1`; на Linux: `scripts/release.sh`.
