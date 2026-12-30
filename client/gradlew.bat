@@ -19,9 +19,25 @@ for %%i in ("%APP_HOME%") do set APP_HOME=%%~fi
 @rem Add default JVM options here. You can also use JAVA_OPTS and GRADLE_OPTS to pass JVM options to this script.
 set DEFAULT_JVM_OPTS="-Xmx64m" "-Xms64m"
 
-@rem Find java.exe
+@rem EvoDeck: prefer JDK 17 (Gradle 8.7). Explicit override: EVODECK_JAVA_HOME.
+if defined EVODECK_JAVA_HOME set "JAVA_HOME=%EVODECK_JAVA_HOME%"
 if defined JAVA_HOME goto findJavaFromJavaHome
 
+@rem Find JDK 17 in common Windows locations before falling back to PATH.
+for /d %%D in (
+    "%ProgramFiles%\Eclipse Adoptium\jdk-17*"
+    "%ProgramFiles%\Java\jdk-17*"
+    "%ProgramFiles%\Microsoft\jdk-17*"
+    "%ProgramFiles%\Zulu\zulu-17*"
+    "%ProgramFiles%\Amazon Corretto\jdk17*"
+    "%ProgramFiles%\BellSoft\LibericaJDK-17*"
+    "%LOCALAPPDATA%\Programs\Eclipse Adoptium\jdk-17*"
+) do (
+    if exist "%%~D\bin\java.exe" set "JAVA_HOME=%%~D"
+)
+if defined JAVA_HOME goto findJavaFromJavaHome
+
+@rem Find java.exe
 set JAVA_EXE=java.exe
 %JAVA_EXE% -version >NUL 2>&1
 if %ERRORLEVEL% equ 0 goto execute
