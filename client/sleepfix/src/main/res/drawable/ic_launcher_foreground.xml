@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SleepFix: мятный полумесяц (диск Луны минус сдвинутый диск, заливка even-odd)
+     и небольшая звезда. Фигуры вписаны в центральную зону 66x66. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillType="evenOdd"
+        android:fillColor="#FF62E6B0"
+        android:pathData="M30,54 a24,24 0 1,0 48,0 a24,24 0 1,0 -48,0 z M40,52 a18,18 0 1,0 36,0 a18,18 0 1,0 -36,0 z"/>
+    <path
+        android:fillColor="#FFB79CFF"
+        android:pathData="M74,34 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0 z"/>
+</vector>

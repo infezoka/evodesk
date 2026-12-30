@@ -1,0 +1,21 @@
+=== voice target
+    <string name="voice_target">system</string>
+    <string name="voice_package">com.example.app</string>
+=== voice 231 route
+            mCallbackList index: 0, list.sceneType: 508
+            mCallbackList index: 0, list.sceneType: 521
+            mCallbackList index: 0, list.sceneType: 517
+        mKeycodeMap.keycode: 231
+            mKeycodeMap index: 0,listKey.sceneType: 521,getPriority: 12,getPolicy: 2,listKey.size: 3
+        mKeyLongPressMap.keycode: 231
+            mKeyLongPressMap index: 0,listKey.sceneType: 521,getPriority: 12,getPolicy: 2,listKey.size: 3
+=== voice settings
+name="voice_recognition_service" value=""
+name="voice_interaction_service" value=""
+name="assistant" value=""
+=== voice packages
+com.example.phonelink 1000
+com.huawei.voice.car 10028
+ru.yandex.yandexmaps 10043
+ru.yandex.yandexnavi 10041
+  2669 2-10:40:43 com.huawei.voice.car

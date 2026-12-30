@@ -1,0 +1,24 @@
+# Traefik DYNAMIC config (file-провайдер).
+# Traefik нативно в LXC на 192.0.2.30 (без Docker) — положи файл в каталог
+# динамической конфигурации Traefik (providers.file.directory в traefik.yml,
+# обычно /etc/traefik/dynamic/, watch: true).
+#
+# Маршрут: https://logs.example.com (443)  ->  http://192.0.2.20:8080
+http:
+  routers:
+    evologs:
+      rule: "Host(`logs.example.com`)"
+      entryPoints:
+        - websecure       # штатный HTTPS-entrypoint Traefik на :443
+      service: evologs
+      tls: {}             # дефолтный загруженный Cloudflare-сертификат
+      # Если сертификат выдаёт сам Traefik через DNS-01:
+      # tls:
+      #   certResolver: cloudflare
+
+  services:
+    evologs:
+      loadBalancer:
+        servers:
+          - url: "http://192.0.2.20:8080"
+        passHostHeader: true

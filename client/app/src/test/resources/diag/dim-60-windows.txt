@@ -1,0 +1,67 @@
+===== power =====
+  mWakefulness=Awake
+  mScreenBrightnessModeSetting=0
+===== display =====
+  mLastUserSetScreenBrightnessFloat=0.0
+  mScreenState=ON
+  mScreenBrightness=0.17716534
+  mBrightnessReason=manual
+
+===== windows =====
+  Window #0 Window{1000000 u0 EdgeBackGestureHandler0}:
+    mDisplayId=0
+    mAttrs={(0,0)(70x170) gr=TOP START CENTER sim={adjust=pan} ty=NAVIGATION_BAR_PANEL fmt=TRANSLUCENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #1 Window{1000001 u0 SystemUIOverlayWindow}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} ty=NAVIGATION_BAR_PANEL fmt=TRANSLUCENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #2 Window{1000002 u0 BottomCarSystemBar}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillx100) gr=TOP START CENTER sim={adjust=pan} ty=NAVIGATION_BAR_PANEL fmt=TRANSLUCENT alpha=0.4
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #3 Window{1000003 u0 TopCarSystemBar}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillx100) gr=TOP START CENTER sim={adjust=pan} ty=2041 fmt=TRANSLUCENT alpha=0.4
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #4 Window{1000004 u0 EvoDeck/dim}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT alpha=0.6
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #5 Window{1000005 u0 com.evolute.evodeck/com.evolute.evodeck.DashboardActivity}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} ty=BASE_APPLICATION fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #6 Window{1000006 u0 InputMethod}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillxwrap) gr=TOP START CENTER sim={adjust=pan} ty=INPUT_METHOD fmt=TRANSPARENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #7 Window{1000007 u0 com.evolute.evodeck/.HomeActivity}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} ty=BASE_APPLICATION fmt=TRANSLUCENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #8 Window{1000008 u0 com.example.launcher/.MainActivity}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} ty=BASE_APPLICATION fmt=TRANSPARENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #9 Window{1000009 u0 com.example.wallpaper/.Wallpaper}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} ty=WALLPAPER fmt=RGBX_8888
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #10 Window{100000a u0 EvoDeck/cluster/rpm}:
+    mDisplayId=1
+    mAttrs={(19,22)(82x60) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+
+===== a11y =====

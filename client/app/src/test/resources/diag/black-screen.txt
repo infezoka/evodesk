@@ -1,0 +1,148 @@
+===== power =====
+  mWakefulness=Awake
+  mScreenBrightnessModeSetting=1
+===== display =====
+  mLastUserSetScreenBrightnessFloat=0.0
+  mScreenState=ON
+  mScreenBrightness=0.39763778
+  mBrightnessReason=manual
+
+===== windows =====
+  Window #0 Window{1000000 u0 Toast}:
+    mDisplayId=0
+    mAttrs={(0,24)(wrapxwrap) gr=TOP START CENTER sim={adjust=pan} ty=TOAST fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #1 Window{1000001 u0 EdgeBackGestureHandler0}:
+    mDisplayId=0
+    mAttrs={(0,0)(70x170) gr=TOP START CENTER sim={adjust=pan} ty=NAVIGATION_BAR_PANEL fmt=TRANSLUCENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #2 Window{1000002 u0 SystemUIOverlayWindow}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} ty=NAVIGATION_BAR_PANEL fmt=TRANSLUCENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #3 Window{1000003 u0 BottomCarSystemBar}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillx100) gr=TOP START CENTER sim={adjust=pan} ty=NAVIGATION_BAR_PANEL fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #4 Window{1000004 u0 TopCarSystemBar}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillx100) gr=TOP START CENTER sim={adjust=pan} ty=2041 fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #5 Window{1000005 u0 com.example.fullscreen}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #6 Window{1000006 u0 com.example.fullscreen}:
+    mDisplayId=0
+    mAttrs={(0,0)(53x107) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #7 Window{1000007 u0 com.example.fullscreen}:
+    mDisplayId=0
+    mAttrs={(0,0)(53x107) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #8 Window{1000008 u0 com.example.helper}:
+    mDisplayId=0
+    mAttrs={(0,100)(wrapxwrap) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSPARENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #9 Window{1000009 u0 com.example.fullscreen}:
+    mDisplayId=0
+    mAttrs={(53,417)(1054xwrap) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #10 Window{100000a u0 com.example.fullscreen}:
+    mDisplayId=0
+    mAttrs={(0,70)(640x356) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #11 Window{100000b u0 com.example.radio}:
+    mDisplayId=0
+    mAttrs={(1117,508)(wrapxwrap) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #12 Window{100000c u0 InputMethod}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillxwrap) gr=TOP START CENTER sim={adjust=pan} ty=INPUT_METHOD fmt=TRANSPARENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #13 Window{100000d u0 com.evolute.evodeck/com.evolute.evodeck.DashboardActivity}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} ty=BASE_APPLICATION fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #14 Window{100000e u0 com.evolute.evodeck/com.evolute.evodeck.ui.home.HomeActivity}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} ty=BASE_APPLICATION fmt=TRANSLUCENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #15 Window{100000f u0 com.example.launcher/.MainActivity}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} ty=BASE_APPLICATION fmt=TRANSPARENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #16 Window{1000010 u0 com.example.launcher/.GlobalGestureDisable}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} ty=BASE_APPLICATION fmt=TRANSPARENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #17 Window{1000011 u0 com.example.tool/.MainActivity}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} ty=BASE_APPLICATION fmt=TRANSLUCENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #18 Window{1000012 u0 com.example.wallpaper/.Wallpaper}:
+    mDisplayId=0
+    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} ty=WALLPAPER fmt=RGBX_8888
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #19 Window{1000013 u0 com.example.launcher/.Dialer}:
+    mDisplayId=1
+    mAttrs={(896,72)(320x336) gr=TOP START CENTER sim={adjust=pan} ty=2039 fmt=TRANSPARENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #20 Window{1000014 u0 com.example.media}:
+    mDisplayId=0
+    mAttrs={(936,124)(240x232) gr=TOP START CENTER sim={adjust=pan} ty=2039 fmt=TRANSPARENT
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #21 Window{1000015 u0 User cluster gauge}:
+    mDisplayId=0
+    mAttrs={(820,50)(460x430) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #22 Window{1000016 u0 ClusterTurnGlow}:
+    mDisplayId=1
+    mAttrs={(0,0)(fillxfill) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT alpha=0.72
+    mHasSurface=false isReadyForDisplay()=false mWindowRemovalAllowed=false
+    isOnScreen=false
+  Window #23 Window{1000017 u0 com.example.fullscreen}:
+    mDisplayId=0
+    mAttrs={(950,378)(208x64) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #24 Window{1000018 u0 com.example.fullscreen}:
+    mDisplayId=0
+    mAttrs={(121,17)(55x55) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #25 Window{1000019 u0 com.example.fullscreen}:
+    mDisplayId=0
+    mAttrs={(422,178)(80x80) gr=TOP START CENTER sim={adjust=pan} ty=APPLICATION_OVERLAY fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+  Window #26 Window{100001a u0 com.example.projection}:
+    mDisplayId=1
+    mAttrs={(0,0)(1x1) gr=TOP START CENTER sim={adjust=pan} ty=PHONE fmt=TRANSLUCENT
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    isOnScreen=true
+
+===== a11y =====
+===== dimmer =====

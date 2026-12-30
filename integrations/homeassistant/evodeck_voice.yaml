@@ -1,0 +1,178 @@
+# EvoDeck voice bridge for Home Assistant
+#
+# 1. Create a site on the relay:
+#      cd logsrv
+#      python voiceadmin.py create --name "Мой HA" --device "VIN"
+#    Copy ha_token and device_token.
+# 2. Put the values in secrets.yaml:
+#      evodeck_voice_url: "https://log.example.ru"
+#      evodeck_site_id: "site_ab12cd34"
+#      evodeck_ha_token: "ha_..."
+#    Put device_token into EvoDeck: Sound & Voice -> Voice bridge.
+# 3. Include this file from configuration.yaml:
+#      homeassistant:
+#        packages: !include_dir_named packages
+#    or copy the blocks into configuration.yaml.
+# 4. Expose the covers/switches to Yandex Smart Home (AlexxIT integration
+#    or the official provider). Alice will use standard open/close phrases.
+#    Example for AlexxIT/YandexSmartHome:
+#      yandex_smart_home:
+#        filters:
+#          include_entities:
+#            - cover.car_windows
+#            - cover.car_sunroof
+#            - cover.car_sunshade
+#
+# Safety: opening is gated by input_boolean.car_parked and
+# input_boolean.car_remote_open. Closing is always allowed. In the first
+# version these helpers are manual; a later EvoDeck build can publish real
+# parked/ignition state.
+
+rest_command:
+  evodeck_voice:
+    url: !secret evodeck_voice_url
+    method: POST
+    headers:
+      X-Ha-Token: !secret evodeck_ha_token
+      Content-Type: application/json
+    payload: >-
+      {"command":"{{ command }}",
+       "args":{{ args | default({}) | tojson }},
+       "confirm":{{ 'true' if confirm | default(false) else 'false' }},
+       "timeout":8}
+    timeout: 12
+
+input_boolean:
+  car_parked:
+    name: "Машина на паркинге"
+    icon: mdi:car-brake-parking
+  car_remote_open:
+    name: "Разрешить удалённое открытие"
+    icon: mdi:shield-lock-open
+  car_windows_open:
+    name: "Окна машины открыты"
+    icon: mdi:car-door
+  car_sunroof_open:
+    name: "Люк машины открыт"
+    icon: mdi:car-select
+  car_sunshade_open:
+    name: "Шторка машины открыта"
+    icon: mdi:window-shutter
+
+script:
+  evodeck_close_windows:
+    alias: "Машина: закрыть все окна"
+    sequence:
+      - service: rest_command.evodeck_voice
+        data:
+          command: car.windows.close_all
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.car_windows_open
+
+  evodeck_open_windows:
+    alias: "Машина: открыть все окна"
+    sequence:
+      - condition: state
+        entity_id: input_boolean.car_parked
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.car_remote_open
+        state: "on"
+      - service: rest_command.evodeck_voice
+        data:
+          command: car.windows.open_all
+          confirm: true
+      - service: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.car_windows_open
+
+  evodeck_close_sunroof:
+    alias: "Машина: закрыть люк"
+    sequence:
+      - service: rest_command.evodeck_voice
+        data:
+          command: car.sunroof.close
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.car_sunroof_open
+
+  evodeck_open_sunroof:
+    alias: "Машина: открыть люк"
+    sequence:
+      - condition: state
+        entity_id: input_boolean.car_parked
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.car_remote_open
+        state: "on"
+      - service: rest_command.evodeck_voice
+        data:
+          command: car.sunroof.open
+          confirm: true
+      - service: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.car_sunroof_open
+
+  evodeck_close_sunshade:
+    alias: "Машина: закрыть шторку"
+    sequence:
+      - service: rest_command.evodeck_voice
+        data:
+          command: car.sunshade.close
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.car_sunshade_open
+
+  evodeck_open_sunshade:
+    alias: "Машина: открыть шторку"
+    sequence:
+      - condition: state
+        entity_id: input_boolean.car_parked
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.car_remote_open
+        state: "on"
+      - service: rest_command.evodeck_voice
+        data:
+          command: car.sunshade.open
+          confirm: true
+      - service: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.car_sunshade_open
+
+cover:
+  - platform: template
+    covers:
+      car_windows:
+        friendly_name: "Окна в машине"
+        device_class: window
+        value_template: "{{ is_state('input_boolean.car_windows_open', 'on') }}"
+        open_cover:
+          - service: script.evodeck_open_windows
+        close_cover:
+          - service: script.evodeck_close_windows
+        stop_cover:
+          - service: script.evodeck_close_windows
+
+      car_sunroof:
+        friendly_name: "Люк в машине"
+        device_class: window
+        value_template: "{{ is_state('input_boolean.car_sunroof_open', 'on') }}"
+        open_cover:
+          - service: script.evodeck_open_sunroof
+        close_cover:
+          - service: script.evodeck_close_sunroof
+        stop_cover:
+          - service: script.evodeck_close_sunroof
+
+      car_sunshade:
+        friendly_name: "Шторка в машине"
+        device_class: shade
+        value_template: "{{ is_state('input_boolean.car_sunshade_open', 'on') }}"
+        open_cover:
+          - service: script.evodeck_open_sunshade
+        close_cover:
+          - service: script.evodeck_close_sunshade
+        stop_cover:
+          - service: script.evodeck_close_sunshade

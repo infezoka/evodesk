@@ -1,0 +1,16 @@
+{
+  "mycar": {
+    "title": "My car",
+    "description": "Пример дополнительного шаблона. Скопируйте в LOG_VOICE_DIR/templates.json и перезапустите logsrv.",
+    "commands": {
+      "car.windows.close_all": {
+        "title": "Закрыть все окна",
+        "risk": "safe",
+        "ha": {
+          "entity": "cover.my_car_windows",
+          "action": "close"
+        }
+      }
+    }
+  }
+}
