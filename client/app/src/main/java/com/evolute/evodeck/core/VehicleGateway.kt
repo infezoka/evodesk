@@ -467,10 +467,12 @@ object VehicleGateway {
     private var powerJob: Job? = null
     private var feedRetryJob: Job? = null
     /**
-     * Маркер `vehicle.ui-wanted` писал этот процесс. Удаляет маркер только писатель:
-     * `:cluster` (start без persistent) чужой маркер UI-процесса не трогает.
+     * Признак «UI-процесс держит поток» в RAM-канале; удаляет только писатель:
+     * `:cluster` (start без persistent) чужой признак UI-процесса не трогает.
      */
     @Volatile private var uiMarkerOwned = false
+    private val uiWantedBus by lazy { RamTextBus("evodeck.ui-wanted") }
+    @Volatile private var legacyUiWantedCleaned = false
     /** Занятый поток: обычная передача строки о занятости не даёт, затянувшаяся — одну. */
     private val feedWait = FeedWait()
     /** Последний держатель ушёл, поток доживает [FeedHandover.LINGER_MS]. */
@@ -479,28 +481,39 @@ object VehicleGateway {
     /** Держит ли [owner] поток в этом процессе. */
     fun holds(owner: String): Boolean = owner in owners.names
 
-    private fun uiWantedFile(app: Context) = java.io.File(app.filesDir, "vehicle.ui-wanted")
+    private fun cleanLegacyUiWanted(app: Context) {
+        if (legacyUiWantedCleaned) return
+        legacyUiWantedCleaned = true
+        runCatching { java.io.File(app.filesDir, "vehicle.ui-wanted").delete() }
+    }
 
     private fun writeUiWanted(app: Context) {
         uiMarkerOwned = true
+        cleanLegacyUiWanted(app)
         lastUiTouchAt = SystemClock.elapsedRealtime()
-        runCatching { uiWantedFile(app).writeText(System.currentTimeMillis().toString()) }
+        uiWantedBus.publish(System.currentTimeMillis().toString())
     }
 
     /**
-     * Продлевает маркер, пока UI-процесс сам ведёт поток (раз в снимок, ~1 Гц): `:cluster`
-     * считает маркер живым 10 с и иначе пытался бы забрать поток при каждом остывании
-     * vehicle.json. Умерший UI-процесс маркер не продлевает — `:cluster` заберёт поток.
+     * Продлевает RAM-признак, пока UI-процесс сам ведёт поток (~раз в 5 с):
+     * `:cluster` считает признак живым 10 с и иначе пытался бы забрать поток.
+     * Умерший UI-процесс признак не продлевает (сокет закрывается) — `:cluster` заберёт поток.
      */
     private fun touchUiWanted(app: Context) {
         if (!wanted || !uiMarkerOwned) return
-        runCatching { uiWantedFile(app).setLastModified(System.currentTimeMillis()) }
+        uiWantedBus.publish(System.currentTimeMillis().toString())
     }
 
     private fun deleteUiWanted(app: Context) {
         if (!uiMarkerOwned) return
         uiMarkerOwned = false
-        runCatching { uiWantedFile(app).delete() }
+        uiWantedBus.publish(null)
+    }
+
+    /** Живой ли UI-процесс держит поток (по RAM-каналу, без файла). */
+    fun isUiWantedFresh(now: Long = System.currentTimeMillis()): Boolean {
+        val at = uiWantedBus.latestText(0L)?.toLongOrNull() ?: return false
+        return now - at in 0..10_000L
     }
 
     /** UI-процесс ждёт feed-lock: повторим попытку, пока :cluster не отдаст поток. */

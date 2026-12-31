@@ -517,11 +517,9 @@ class ClusterOverlayService : Service() {
         val now = SystemClock.elapsedRealtime()
         val fresh = f != null && now - f.receivedAtMs in 0..6_000L
         val data = f?.json?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
-        // UI-процесс имеет приоритет: если он просит поток, отдаём feed-lock ему.
-        // Иначе :cluster берёт поток сам только когда кадры остыли.
-        val uiWanted = java.io.File(filesDir, "vehicle.ui-wanted").let {
-            it.isFile && System.currentTimeMillis() - it.lastModified() < 10_000L
-        }
+        // UI-процесс имеет приоритет: если он держит поток (RAM-признак), отдаём feed-lock ему.
+        // Иначе :cluster берёт поток сам только когда RAM-кадр остыл.
+        val uiWanted = VehicleGateway.isUiWantedFresh()
         if (uiWanted) {
             if (VehicleGateway.isRunning) runCatching { VehicleGateway.stop() }
         } else if (!fresh) {
