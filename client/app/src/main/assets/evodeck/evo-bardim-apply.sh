@@ -30,13 +30,9 @@ if [ "$CMD" = "apply" ]; then
     case "$EVO_VAL" in off) CMD=off ;; *) CMD=on ;; esac
 fi
 
-mkdir -p "$RUN" "$LOGS" "$PIDS" 2>/dev/null
-[ -f "$DIM" ] || { : > "$DIM"; } 2>/dev/null
-chmod 666 "$DIM" 2>/dev/null
-
 if [ "$CMD" = "off" ]; then
+    if [ ! -f "$DIM" ]; then : > "$DIM" 2>/dev/null; chmod 666 "$DIM" 2>/dev/null; fi
     { printf '%s' 'off' > "$DIM"; } 2>/dev/null
-    chmod 666 "$DIM" 2>/dev/null
     evo_put off "$STATUS" "$TMP_STATUS"
     evo_log "off"
     echo "APPLY_OK $TAG off"
@@ -81,9 +77,9 @@ KILL_AT=$RUN/bardim-kill-at
 if grep -qs "$HNAME" "/proc/$PID/maps" 2>/dev/null; then
     if alive_fresh; then
         rm -f "$STALE_COUNT" 2>/dev/null
-        evo_put on "$STATUS" "$TMP_STATUS"
+        evo_read "$STATUS"; [ "$EVO_VAL" = on ] || evo_put on "$STATUS" "$TMP_STATUS"
+        [ -f "$DIM" ] || { : > "$DIM" 2>/dev/null; chmod 666 "$DIM" 2>/dev/null; }
         evo_hb_label "$ALIVE"
-        evo_log "already resident pid=$PID"
         echo "APPLY_OK $TAG already resident pid=$PID"
         exit 0
     fi
@@ -129,6 +125,7 @@ if grep -qs "$HNAME" "/proc/$PID/maps" 2>/dev/null; then
     fi
 fi
 
+if [ ! -f "$DIM" ]; then : > "$DIM" 2>/dev/null; chmod 666 "$DIM" 2>/dev/null; fi
 if ! evo_lock bardim; then
     evo_log "inject lock busy"
     echo "APPLY_FAIL $TAG inject lock busy"
@@ -140,8 +137,10 @@ fi
 { printf '0\n' > "$BASE/bar.hide"; } 2>/dev/null
 chmod 666 "$BASE/bar.hide" 2>/dev/null
 
-{ : > "$HOOKLOG"; } 2>/dev/null
-chmod 666 "$HOOKLOG" 2>/dev/null
+if evo_log_enabled; then
+    { : > "$HOOKLOG"; } 2>/dev/null
+    chmod 666 "$HOOKLOG" 2>/dev/null
+fi
 
 OLD=$(getenforce 2>/dev/null || echo Enforcing)
 [ "$OLD" = Enforcing ] && evo_se_owe

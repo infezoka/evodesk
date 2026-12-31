@@ -25,10 +25,9 @@ if [ "$CMD" = "apply" ]; then
     case "$EVO_VAL" in off) CMD=off ;; *) CMD=on ;; esac
 fi
 
-[ -f "$FLAG" ] || { : > "$FLAG"; } 2>/dev/null
-chmod 666 "$FLAG" 2>/dev/null
-
 flag_put() {
+    evo_read "$FLAG"
+    [ "$EVO_VAL" = "$1" ] && return 0
     { printf '%s\n' "$1" > "$FLAG"; } 2>/dev/null
     chmod 666 "$FLAG" 2>/dev/null
 }
@@ -74,7 +73,6 @@ if grep -qs 'evo-coverhook64.so' "/proc/$PID/maps" 2>/dev/null; then
         flag_put 1
         evo_put on "$STATUS" "$TMP_STATUS"
         evo_hb_label "$ALIVE"
-        evo_log "already resident pid=$PID"
         echo "APPLY_OK $TAG already resident pid=$PID"
         exit 0
     fi
@@ -127,8 +125,10 @@ if ! evo_lock media_listen; then
 fi
 
 flag_put 1
-{ : > "$HOOKLOG"; } 2>/dev/null
-chmod 666 "$HOOKLOG" 2>/dev/null
+if evo_log_enabled; then
+    { : > "$HOOKLOG"; } 2>/dev/null
+    chmod 666 "$HOOKLOG" 2>/dev/null
+fi
 
 OLD=$(getenforce 2>/dev/null || echo Enforcing)
 [ "$OLD" = Enforcing ] && evo_se_owe
