@@ -240,7 +240,10 @@ class KeeperPlanTest {
         val toggles = FeatureCatalog.features.filter { it.kind == com.evolute.evodeck.feature.Kind.TOGGLE }.map { it.id }.toSet()
         val own = com.evolute.evodeck.api.BOOT_OWN_PATH
         assertTrue("лишние в списке: ${own - toggles}", toggles.containsAll(own))
-        assertEquals(setOf("self_launch", "evodeck_fullscreen", "acc_camrest", "dial_plus", "mute_voice"), toggles - own)
+        assertEquals(
+            setOf("self_launch", "evodeck_fullscreen", "acc_camrest", "script_logs", "dial_plus", "mute_voice"),
+            toggles - own
+        )
         val keeper = code("core/keep/FeatureKeeper.kt")
         for (owner in listOf("CoverBridge.ensureAsync(app, \"start\")", "AvasKeeper.start(app)", "CarVoiceBridge.keep(app)", "LogFixBridge.keep(app",
             "InstallAllowBridge.ensureAsync(app, \"keeper\")", "WheelKeyService.ensure(app)")) assertTrue(owner, keeper.contains(owner))
