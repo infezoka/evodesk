@@ -1,6 +1,15 @@
 package com.evolute.evodeck.ui.cluster
 
+import android.content.ComponentName
+import android.content.Intent
+import android.content.ServiceConnection
 import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.os.Process
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
@@ -43,6 +52,53 @@ class ClusterActivity : ComponentActivity() {
     private var startedAt = 0L
     private var began = false
     private var vehicleHeld = false
+    private var previewArg = false
+    private var contentShown = false
+    private var guard: Messenger? = null
+    private var guardBound = false
+    private val handler = Handler(Looper.getMainLooper())
+    private val beat = object : Runnable {
+        override fun run() {
+            val m = guard ?: return
+            runCatching {
+                m.send(Message.obtain(null, ClusterGuardService.MSG_BEAT, Process.myPid(), 0))
+            }.onFailure { finish() }
+            handler.postDelayed(this, 500L)
+        }
+    }
+    private val bindTimeout = Runnable { if (guard == null) finish() }
+    private val guardConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            if (isFinishing || isDestroyed) return
+            if (service == null) { finish(); return }
+            handler.removeCallbacks(bindTimeout)
+            val m = Messenger(service)
+            guard = m
+            runCatching {
+                service.linkToDeath({ handler.post { if (guard === m) finish() } }, 0)
+            }.onFailure { finish(); return }
+            if (!contentShown) {
+                contentShown = true
+                showPreview(previewArg)
+            }
+            handler.removeCallbacks(beat)
+            handler.post(beat)
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            guard = null
+            if (!isFinishing && !isDestroyed) finish()
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            guard = null
+            if (!isFinishing && !isDestroyed) finish()
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            if (!isFinishing && !isDestroyed) finish()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,25 +135,24 @@ class ClusterActivity : ComponentActivity() {
         VehicleGateway.start(this, owner = VEHICLE_OWNER)
         vehicleHeld = true
 
+        previewArg = preview
         ClusterSafety.setTarget(this, packageName)
-        ClusterSafety.beat(this)
         ClusterGuardService.start(this)
+        val bound = runCatching {
+            bindService(Intent(this, ClusterGuardService::class.java), guardConnection, BIND_AUTO_CREATE)
+        }.getOrDefault(false)
+        if (!bound) {
+            finish()
+            return
+        }
+        guardBound = true
+        handler.postDelayed(bindTimeout, 3_000L)
+    }
+
+    /** Превью показываем только после привязки к сторожу (без файлового heartbeat). */
+    private fun showPreview(preview: Boolean) {
         setContent {
             EvoTheme {
-                LaunchedEffect(Unit) {
-                    if (!preview) {
-                        delay(800)
-                        if (!ClusterSafety.isGuardRunning(this@ClusterActivity)) {
-                            finish()
-                        }
-                    }
-                }
-                LaunchedEffect(Unit) {
-                    while (true) {
-                        ClusterSafety.beat(this@ClusterActivity)
-                        delay(500)
-                    }
-                }
                 LaunchedEffect(Unit) {
                     delay(if (preview) 180_000 else 10 * 60_000)
                     finish()
@@ -112,8 +167,13 @@ class ClusterActivity : ComponentActivity() {
         // видит savedInstanceState и сразу закрывается, сессию не продолжает. Без
         // endClean здесь она осталась бы RUNNING, удары бы прекратились, и сторож
         // засчитал бы падение и убил основной процесс.
+        handler.removeCallbacks(beat)
+        handler.removeCallbacks(bindTimeout)
+        guard = null
         if (began) {
             ClusterSafety.endClean(this)
+            if (guardBound) runCatching { unbindService(guardConnection) }
+            guardBound = false
             ClusterGuardService.stop(this)
             began = false
         }

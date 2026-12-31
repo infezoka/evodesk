@@ -19,7 +19,8 @@ import android.util.Log
  * Сторож приборки.
  *
  * Overlay-режим: :cluster привязывается к сторожу и шлёт Messenger-beat каждые 500 мс.
- * Превью Activity: файловый heartbeat (Activity не может держать binder через смерть).
+ * Превью Activity: тоже привязывается к сторожу и шлёт Messenger-beat; файловый
+ * heartbeat не используется (превью не показывается, если сторож недоступен).
  * При пропаже сигнала сторож убивает процесс-владелец слоя.
  */
 class ClusterGuardService : Service() {

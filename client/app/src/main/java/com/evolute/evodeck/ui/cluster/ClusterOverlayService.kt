@@ -141,9 +141,6 @@ class ClusterOverlayService : Service() {
                 runCatching {
                     m.send(Message.obtain(null, ClusterGuardService.MSG_BEAT, Process.myPid(), 0))
                 }.onFailure { teardown() }
-            } else {
-                // Пока привязка не установлена, сторож читает файл.
-                ClusterSafety.beat(this@ClusterOverlayService)
             }
             handler.postDelayed(this, 500)
         }
