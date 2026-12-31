@@ -39,6 +39,8 @@ object VehicleBus {
         return Frame(epoch, seq, at, parts[3])
     }
 
+    fun isOwnFrame(frame: Frame): Boolean = frame.epoch == epoch
+
     internal fun isNewer(incoming: Frame, current: Frame?): Boolean {
         if (current == null) return true
         if (incoming.receivedAtMs < current.receivedAtMs) return false

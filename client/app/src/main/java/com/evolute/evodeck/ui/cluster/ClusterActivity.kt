@@ -55,7 +55,10 @@ class ClusterActivity : ComponentActivity() {
     private var previewArg = false
     private var contentShown = false
     private var guard: Messenger? = null
+    private var guardBinder: IBinder? = null
+    private var guardDeath: IBinder.DeathRecipient? = null
     private var guardBound = false
+    private var guardStarted = false
     private val handler = Handler(Looper.getMainLooper())
     private val beat = object : Runnable {
         override fun run() {
@@ -74,9 +77,16 @@ class ClusterActivity : ComponentActivity() {
             handler.removeCallbacks(bindTimeout)
             val m = Messenger(service)
             guard = m
-            runCatching {
-                service.linkToDeath({ handler.post { if (guard === m) finish() } }, 0)
-            }.onFailure { finish(); return }
+            guardBinder = service
+            val death = IBinder.DeathRecipient { handler.post { if (guard === m) finish() } }
+            guardDeath = death
+            runCatching { service.linkToDeath(death, 0) }.onFailure { finish(); return }
+            if (!began) {
+                if (!ClusterSafety.begin(this@ClusterActivity)) { finish(); return }
+                began = true
+                VehicleGateway.start(this@ClusterActivity, owner = VEHICLE_OWNER)
+                vehicleHeld = true
+            }
             if (!contentShown) {
                 contentShown = true
                 showPreview(previewArg)
@@ -124,19 +134,9 @@ class ClusterActivity : ComponentActivity() {
             finish()
             return
         }
-        if (!ClusterSafety.begin(this)) {
-            finish()
-            return
-        }
-        began = true
-
-        // В preview гейтвей мог быть не запущен (главный экран закрыт) — иначе все виджеты «—».
-        // Свой держатель: закрытие превью не гасит поток другим экранам.
-        VehicleGateway.start(this, owner = VEHICLE_OWNER)
-        vehicleHeld = true
-
         previewArg = preview
         ClusterSafety.setTarget(this, packageName)
+        guardStarted = true
         ClusterGuardService.start(this)
         val bound = runCatching {
             bindService(Intent(this, ClusterGuardService::class.java), guardConnection, BIND_AUTO_CREATE)
@@ -169,13 +169,24 @@ class ClusterActivity : ComponentActivity() {
         // засчитал бы падение и убил основной процесс.
         handler.removeCallbacks(beat)
         handler.removeCallbacks(bindTimeout)
-        guard = null
         if (began) {
             ClusterSafety.endClean(this)
-            if (guardBound) runCatching { unbindService(guardConnection) }
-            guardBound = false
-            ClusterGuardService.stop(this)
             began = false
+        }
+        guard?.let { m ->
+            runCatching { m.send(Message.obtain(null, ClusterGuardService.MSG_BYE)) }
+        }
+        guardDeath?.let { d -> guardBinder?.let { b -> runCatching { b.unlinkToDeath(d, 0) } } }
+        guardDeath = null
+        guardBinder = null
+        guard = null
+        if (guardBound) {
+            runCatching { unbindService(guardConnection) }
+            guardBound = false
+        }
+        if (guardStarted) {
+            ClusterGuardService.stop(this)
+            guardStarted = false
         }
         if (vehicleHeld) {
             VehicleGateway.stop(VEHICLE_OWNER)

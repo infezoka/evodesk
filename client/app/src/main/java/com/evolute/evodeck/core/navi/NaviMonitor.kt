@@ -129,6 +129,7 @@ object NaviMonitor {
     fun clear(ctx: Context) {
         _state.value = State()
         bus.publish(null)
+        bus.stopServer()
         cleanLegacy(ctx)
     }
 

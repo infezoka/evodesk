@@ -150,13 +150,20 @@ class RamTextBus(private val socketName: String, private val readerIdleMs: Long 
         }
     }
 
+    internal fun nextBackoff(current: Long): Long =
+        if (current < 300L) 300L else (current * 2L).coerceAtMost(2_000L)
+
     private fun clientLoop() {
+        var backoff = 300L
         while (SystemClock.elapsedRealtime() - lastReadAt.get() < readerIdleMs) {
             var sock: LocalSocket? = null
+            var connected = false
             try {
                 sock = LocalSocket()
                 clientSocket = sock
                 sock.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
+                connected = true
+                backoff = 300L
                 BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8)).use { r ->
                     while (SystemClock.elapsedRealtime() - lastReadAt.get() < readerIdleMs) {
                         val line = r.readLine() ?: break
@@ -172,8 +179,9 @@ class RamTextBus(private val socketName: String, private val readerIdleMs: Long 
                 if (clientSocket === sock) clientSocket = null
             }
             if (SystemClock.elapsedRealtime() - lastReadAt.get() >= readerIdleMs) break
+            val delay = if (connected) 300L else nextBackoff(backoff).also { backoff = it }
             try {
-                Thread.sleep(300L)
+                Thread.sleep(delay)
             } catch (_: InterruptedException) {
                 break
             }

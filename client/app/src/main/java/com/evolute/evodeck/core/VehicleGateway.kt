@@ -400,6 +400,8 @@ object VehicleGateway {
     @Volatile private var publishing = false
     @Volatile private var lastUiTouchAt = 0L
     @Volatile private var legacySnapshotCleaned = false
+    @Volatile private var uiMarkerOwned = false
+    private val uiWantedBus by lazy { RamTextBus("evodeck.ui-wanted") }
     /** Пишем в журнал только переход «пишется ↔ не пишется», а не каждый кадр. */
     /**
      * Закрыватель сессии EvoCar с токеном: [stopInternal] закрывает только актуальную
@@ -470,9 +472,6 @@ object VehicleGateway {
      * Признак «UI-процесс держит поток» в RAM-канале; удаляет только писатель:
      * `:cluster` (start без persistent) чужой признак UI-процесса не трогает.
      */
-    @Volatile private var uiMarkerOwned = false
-    private val uiWantedBus by lazy { RamTextBus("evodeck.ui-wanted") }
-    @Volatile private var legacyUiWantedCleaned = false
     /** Занятый поток: обычная передача строки о занятости не даёт, затянувшаяся — одну. */
     private val feedWait = FeedWait()
     /** Последний держатель ушёл, поток доживает [FeedHandover.LINGER_MS]. */
@@ -481,36 +480,31 @@ object VehicleGateway {
     /** Держит ли [owner] поток в этом процессе. */
     fun holds(owner: String): Boolean = owner in owners.names
 
-    private fun cleanLegacyUiWanted(app: Context) {
-        if (legacyUiWantedCleaned) return
-        legacyUiWantedCleaned = true
-        runCatching { java.io.File(app.filesDir, "vehicle.ui-wanted").delete() }
-    }
-
+    @Synchronized
     private fun writeUiWanted(app: Context) {
         uiMarkerOwned = true
-        cleanLegacyUiWanted(app)
         lastUiTouchAt = SystemClock.elapsedRealtime()
         uiWantedBus.publish(System.currentTimeMillis().toString())
     }
 
-    /**
-     * Продлевает RAM-признак, пока UI-процесс сам ведёт поток (~раз в 5 с):
-     * `:cluster` считает признак живым 10 с и иначе пытался бы забрать поток.
-     * Умерший UI-процесс признак не продлевает (сокет закрывается) — `:cluster` заберёт поток.
-     */
+    @Synchronized
     private fun touchUiWanted(app: Context) {
         if (!wanted || !uiMarkerOwned) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastUiTouchAt < 5_000L) return
+        lastUiTouchAt = now
         uiWantedBus.publish(System.currentTimeMillis().toString())
     }
 
+    @Synchronized
     private fun deleteUiWanted(app: Context) {
         if (!uiMarkerOwned) return
         uiMarkerOwned = false
         uiWantedBus.publish(null)
+        uiWantedBus.stopServer()
     }
 
-    /** Живой ли UI-процесс держит поток (по RAM-каналу, без файла). */
+    /** Живой ли UI-процесс держит поток (RAM-канал, файла нет). */
     fun isUiWantedFresh(now: Long = System.currentTimeMillis()): Boolean {
         val at = uiWantedBus.latestText(0L)?.toLongOrNull() ?: return false
         return now - at in 0..10_000L
@@ -525,6 +519,7 @@ object VehicleGateway {
             // подписчик [watchPower] может не увидеть, и повторять стало бы некому.
             while (isActive && job?.isActive != true) {
                 delay(FeedHandover.retryMs(attempt++))
+                if (wanted) touchUiWanted(app)
                 // Без нового держателя: повтор поднимает поток для уже записанных.
                 if (wanted && PowerGate.awake.value) resume(app)
             }
@@ -565,7 +560,10 @@ object VehicleGateway {
         appCtx = app
         if (!legacySnapshotCleaned) {
             legacySnapshotCleaned = true
-            runCatching { app.deleteFile("vehicle.json"); app.deleteFile("vehicle.json.tmp") }
+            runCatching {
+                app.deleteFile("vehicle.json"); app.deleteFile("vehicle.json.tmp")
+                app.deleteFile("vehicle.ui-wanted")
+            }
         }
         if (persistent) {
             owners = owners.add(owner)
@@ -693,7 +691,6 @@ object VehicleGateway {
     }
 
     private fun stopNow() {
-        appCtx?.let { deleteUiWanted(it) }
         stopInternal()
     }
 
@@ -705,7 +702,6 @@ object VehicleGateway {
     private fun pauseForSleep(app: Context, ended: Boolean = false) {
         val was = ended || job?.isActive == true
         // Сам решает по uiMarkerOwned: отметку мог оставить и экран, который уже ушёл (отсчёт LINGER_MS).
-        deleteUiWanted(app)
         // Мост ПТФ и тикер стоп-сигналов усыпляет stopInternal (общий путь со stop()).
         stopInternal()
         if (!was) return
@@ -747,6 +743,7 @@ object VehicleGateway {
         runCatching { FogBrakeRuntime.sleep() }
         runCatching { BrakeLightRuntime.sleep() }
         TripLogger.stop()
+        appCtx?.let { deleteUiWanted(it) }
         // Без потока ловить нечего: закрываем сеанс с итогом, чтобы лог не обрывался.
         if (capture != null) stopRpmCapture("поток остановлен (стоп/сон)")
         releaseFeed()
@@ -1340,7 +1337,6 @@ object VehicleGateway {
         _state.value = s
         lastSampleAt = at
         publishState(s)
-        appCtx?.let { maybeTouchUiWanted(it) }
         rpmLog.feed(full.engineRpm, rpmProven)?.let { Journal.line("vehicle: $it") }
         presence.feed(watchIds(probeIds), full.raw)?.let { note ->
             Journal.line("vehicle: $note")
@@ -1361,14 +1357,6 @@ object VehicleGateway {
         if (!publishing) return
         val json = runCatching { snapshotJson(s, rpmProven).toString() }.getOrNull() ?: return
         VehicleBus.publish(json, s.receivedAtMs ?: SystemClock.elapsedRealtime())
-    }
-
-    private fun maybeTouchUiWanted(app: Context) {
-        if (!wanted || !uiMarkerOwned) return
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastUiTouchAt < 5_000L) return
-        lastUiTouchAt = now
-        touchUiWanted(app)
     }
 
     /** Подставляет rpm/coolant/запас/двери из сырых значений по выбранным ID. Чистая функция. */

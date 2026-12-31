@@ -19,5 +19,19 @@ class RamTextBusTest {
         assertFalse(bus.isNewer(f.copy(at = 999L), f))
         assertNull(bus.decode("x"))
         assertNull(bus.decode("1\t2\t3"))
+        val cleared = RamTextBus.Frame(2L, 7L, 1001L, "")
+        assertEquals(cleared, bus.decode(bus.encode(cleared)))
+        val otherEpoch = RamTextBus.Frame(3L, 1L, 1000L, "b")
+        assertTrue(bus.isNewer(otherEpoch, f))
+        assertFalse(bus.isNewer(otherEpoch.copy(epoch = 1L), f))
+    }
+
+    @Test
+    fun backoffGrowsAndCaps() {
+        assertEquals(300L, bus.nextBackoff(0L))
+        assertEquals(600L, bus.nextBackoff(300L))
+        assertEquals(1_200L, bus.nextBackoff(600L))
+        assertEquals(2_000L, bus.nextBackoff(1_200L))
+        assertEquals(2_000L, bus.nextBackoff(2_000L))
     }
 }

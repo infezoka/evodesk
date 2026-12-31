@@ -134,10 +134,12 @@ OLD=$(getenforce 2>/dev/null || echo Enforcing)
 [ "$OLD" = Enforcing ] && evo_se_owe
 setenforce 0 2>/dev/null
 evo_log "inject pid=$PID via ${INJ##*/}"
+_out=/dev/null
+if evo_log_enabled; then _out=$LOG; fi
 if command -v timeout >/dev/null 2>&1; then
-    timeout -s KILL 20 "$INJ" "$PID" "$HOOK" </dev/null >>"$LOG" 2>&1
+    timeout -s KILL 20 "$INJ" "$PID" "$HOOK" </dev/null >>"$_out" 2>&1
 else
-    "$INJ" "$PID" "$HOOK" </dev/null >>"$LOG" 2>&1
+    "$INJ" "$PID" "$HOOK" </dev/null >>"$_out" 2>&1
 fi
 RC=$?
 evo_enforce_restore

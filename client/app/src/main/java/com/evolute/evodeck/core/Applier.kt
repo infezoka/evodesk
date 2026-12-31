@@ -43,6 +43,10 @@ object Applier {
             com.evolute.evodeck.core.autostart.SelfLaunch.setEnabled(ctx, on)
             return if (on) "откроется после загрузки" else "не будет открываться сам"
         }
+        if (feature.id == ScriptLogs.FEATURE_ID) {
+            if (!ScriptLogs.setEnabled(ctx, on)) throw IOException("не удалось переключить логи скриптов")
+            return if (on) "подробные логи скриптов включены" else "подробные логи скриптов выключены"
+        }
         // Обложка трека на приборке: штатная карточка media.listen через нативный хук (CoverBridge).
         if (feature.id == CoverBridge.FEATURE_ID) return CoverBridge.apply(ctx, on)
         // AVAS: вендорные ключи Settings.Global + HIDL setAvasMode (AvasBridge).

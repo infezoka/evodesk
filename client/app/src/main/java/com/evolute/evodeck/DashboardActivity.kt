@@ -278,6 +278,8 @@ class DashboardActivity : ComponentActivity() {
             toggleStates[it.id] = prefs.getBoolean("f_${it.id}", false)
         }
         toggleStates[SelfLaunch.FEATURE_ID] = SelfLaunch.isEnabled(this)
+        toggleStates[com.evolute.evodeck.core.ScriptLogs.FEATURE_ID] =
+            com.evolute.evodeck.core.ScriptLogs.isEnabled(this)
         toggleStates[com.evolute.evodeck.core.InstallAllowBridge.FEATURE_ID] =
             com.evolute.evodeck.core.InstallAllowBridge.isEnabled(this)
         toggleStates[com.evolute.evodeck.core.InstallAutoGrant.FEATURE_ID] =

@@ -87,7 +87,11 @@ object ClusterSafety {
 
     // ---- сессия и падения (логика — [ClusterSafetyState])
 
-    fun begin(ctx: Context): Boolean = state(ctx).begin()
+    fun begin(ctx: Context): Boolean {
+        val ok = state(ctx).begin()
+        if (ok) state(ctx).write(ClusterSafetyState.BEAT, "0")
+        return ok
+    }
 
     /** Слой проработал [ClusterSafetyState.STABLE_MS]: последующий ребут — не его вина. */
     fun markStable(ctx: Context) = state(ctx).markStable()

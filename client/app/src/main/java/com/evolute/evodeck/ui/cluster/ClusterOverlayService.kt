@@ -124,10 +124,24 @@ class ClusterOverlayService : Service() {
             runCatching {
                 // Смерть сторожа, которого мы уже отпустили (suspendLayer), — не сбой.
                 service.linkToDeath({ handler.post { if (guard === m) teardown() } }, 0)
-            }.onFailure { teardown() }
+            }.onFailure { teardown(); return }
+            handler.removeCallbacks(beat)
+            handler.post(beat)
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            if (suspended) return
+            guard = null
+            teardown()
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            if (suspended) return
+            guard = null
+            teardown()
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
             if (suspended) return
             guard = null
             teardown()
@@ -136,12 +150,10 @@ class ClusterOverlayService : Service() {
 
     private val beat = object : Runnable {
         override fun run() {
-            val m = guard
-            if (m != null) {
-                runCatching {
-                    m.send(Message.obtain(null, ClusterGuardService.MSG_BEAT, Process.myPid(), 0))
-                }.onFailure { teardown() }
-            }
+            val m = guard ?: return
+            runCatching {
+                m.send(Message.obtain(null, ClusterGuardService.MSG_BEAT, Process.myPid(), 0))
+            }.onFailure { teardown(); return }
             handler.postDelayed(this, 500)
         }
     }
@@ -264,11 +276,14 @@ class ClusterOverlayService : Service() {
         handler.removeCallbacks(markStable)
         handler.postDelayed(markStable, ClusterSafetyState.STABLE_MS)
         ClusterGuardService.start(this)
-        runCatching {
+        val bound = runCatching {
             bindService(Intent(this, ClusterGuardService::class.java), guardConnection, BIND_AUTO_CREATE)
+        }.getOrDefault(false)
+        if (!bound) {
+            teardown()
+            return START_NOT_STICKY
         }
         handler.removeCallbacks(beat)
-        handler.post(beat)
         handler.removeCallbacks(updater)
         handler.post(updater)
         watchDisplay()
@@ -517,10 +532,11 @@ class ClusterOverlayService : Service() {
         val now = SystemClock.elapsedRealtime()
         val fresh = f != null && now - f.receivedAtMs in 0..6_000L
         val data = f?.json?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
-        // UI-процесс имеет приоритет: если он держит поток (RAM-признак), отдаём feed-lock ему.
-        // Иначе :cluster берёт поток сам только когда RAM-кадр остыл.
+        // Свежий кадр из другого процесса: поток ведёт UI/другой владелец — свой не поднимаем.
+        // Нет свежих кадров — :cluster забирает поток сам.
+        val otherOwner = fresh && f != null && !VehicleBus.isOwnFrame(f)
         val uiWanted = VehicleGateway.isUiWantedFresh()
-        if (uiWanted) {
+        if (otherOwner || uiWanted) {
             if (VehicleGateway.isRunning) runCatching { VehicleGateway.stop() }
         } else if (!fresh) {
             runCatching { VehicleGateway.start(this, persistent = false) }

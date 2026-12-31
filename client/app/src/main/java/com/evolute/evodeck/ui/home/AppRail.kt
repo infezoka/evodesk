@@ -43,6 +43,7 @@ import com.evolute.evodeck.core.InstallAllowBridge
 import com.evolute.evodeck.core.Journal
 import com.evolute.evodeck.core.Links
 import com.evolute.evodeck.core.LogFixBridge
+import com.evolute.evodeck.core.ScriptLogs
 import com.evolute.evodeck.core.autostart.SelfLaunch
 import com.evolute.evodeck.feature.FeatureCatalog
 import com.evolute.evodeck.feature.Kind
@@ -205,6 +206,7 @@ internal object AppRailState {
             m[it.id] = prefs.getBoolean("f_${it.id}", false)
         }
         m[SelfLaunch.FEATURE_ID] = SelfLaunch.isEnabled(ctx)
+        m[ScriptLogs.FEATURE_ID] = ScriptLogs.isEnabled(ctx)
         m[InstallAllowBridge.FEATURE_ID] = InstallAllowBridge.isEnabled(ctx)
         m[LogFixBridge.FEATURE_ID] = LogFixBridge.isEnabled(ctx)
         m[CoverBridge.FEATURE_ID] = CoverBridge.isEnabled(ctx)

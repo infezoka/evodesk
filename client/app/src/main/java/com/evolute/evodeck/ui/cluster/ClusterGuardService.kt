@@ -31,6 +31,7 @@ class ClusterGuardService : Service() {
     private var staleHits = 0
 
     private var bound = false
+    private var cleanBye = false
     private var binderBeat = 0L
     private var binderPid = 0
     private var binderSince = 0L
@@ -39,6 +40,7 @@ class ClusterGuardService : Service() {
         override fun handleMessage(msg: Message) {
             when (msg.what) {
                 MSG_BEAT -> {
+                    cleanBye = false
                     if (!bound) {
                         bound = true
                         binderSince = SystemClock.uptimeMillis()
@@ -46,7 +48,7 @@ class ClusterGuardService : Service() {
                     binderBeat = SystemClock.uptimeMillis()
                     binderPid = msg.arg1
                 }
-                MSG_BYE -> bound = false
+                MSG_BYE -> { bound = false; cleanBye = true }
             }
         }
     })
@@ -72,27 +74,11 @@ class ClusterGuardService : Service() {
                     return
                 }
             } else {
-                val last = ClusterSafety.lastBeat(this@ClusterGuardService)
-                if (last == -1L) { stopSelf(); return }
+                // Файлового heartbeat больше нет: ждём привязки клиента в пределах grace.
                 val grace = now - startedAt < GRACE_MS
-                val stale = last <= 0L || now - last > ClusterSafety.STALE_MS
-                if (!grace && stale) {
-                    staleHits++
-                    if (staleHits < 2) { handler.postDelayed(this, 1_000); return }
-                    restoring = true
-                    Thread {
-                        ClusterSafety.noteCrash(this@ClusterGuardService)
-                        val target = ClusterSafety.target(this@ClusterGuardService)
-                        var ok = false
-                        for (i in 0 until 3) {
-                            if (ClusterSafety.restore(this@ClusterGuardService, target)) { ok = true; break }
-                            Thread.sleep(800)
-                        }
-                        ClusterSafety.endCrash(this@ClusterGuardService)
-                        stopSelf()
-                    }.start()
-                    return
-                }
+                if (grace) { handler.postDelayed(this, 1_000); return }
+                stopSelf()
+                return
             }
             staleHits = 0
             handler.postDelayed(this, 1_000)
@@ -118,7 +104,10 @@ class ClusterGuardService : Service() {
         return START_NOT_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder = messenger.binder
+    override fun onBind(intent: Intent?): IBinder {
+        cleanBye = false
+        return messenger.binder
+    }
 
     override fun onUnbind(intent: Intent?): Boolean {
         // Восстановление уже засчитало это зависание (noteCrash в потоке check):
@@ -129,11 +118,12 @@ class ClusterGuardService : Service() {
             return false
         }
         bound = false
-        // Если клиент ушёл не через чистый endClean — это сбой.
-        if (ClusterSafety.lastBeat(this) != -1L) {
+        // Если клиент ушёл не через чистый endClean/MSG_BYE — это сбой.
+        if (!cleanBye && ClusterSafety.lastBeat(this) != -1L) {
             ClusterSafety.noteCrash(this)
             ClusterSafety.endCrash(this)
         }
+        cleanBye = false
         handler.removeCallbacks(check)
         stopSelf()
         return false
