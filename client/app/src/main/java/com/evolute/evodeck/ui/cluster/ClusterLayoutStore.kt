@@ -44,7 +44,7 @@ data class ClusterWidget(
         FUEL,
         /** Двери, багажник, капот: вид сверху, см. DoorStatusView и core/DoorSignals. */
         DOORS,
-        /** Радар/ограничение Яндекс Навигатора из NaviAccessibilityService (navi.json). */
+        /** Радар/ограничение Яндекс Навигатора из NaviAccessibilityService (RAM-канал). */
         CAMERA,
         /**
          * Обложка и трек активной медиасессии (Яндекс Музыка и другие).

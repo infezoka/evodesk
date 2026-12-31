@@ -305,7 +305,7 @@ class NaviAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         connected = this
-        // После ребута в navi.json могла остаться камера прошлой поездки.
+        // После ребута в RAM-канале могла остаться камера прошлой поездки.
         NaviMonitor.clear(this)
     }
 
