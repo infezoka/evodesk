@@ -374,6 +374,17 @@ object DiagBundle {
             val text = runCatching { readTail(f) }.getOrNull() ?: continue
             out += writeText(outDir, f.name, text, ids, masked)
         }
+        if (out.none { it.name == "live.stats" }) {
+            runCatching { com.evolute.evodeck.core.trip.TripStore.readLiveFromBus(300L) }
+                .getOrNull()
+                ?.takeIf { com.evolute.evodeck.core.trip.TripStore.isFresh(it, System.currentTimeMillis()) }
+                ?.let { st ->
+                    runCatching {
+                        out += writeText(outDir, "live.stats",
+                            com.evolute.evodeck.core.trip.TripStatsCodec.fileText(st), ids, masked)
+                    }
+                }
+        }
         if (out.isEmpty()) throw IOException("пакет пуст: журналы не прочитаны")
         runCatching { tripsMeta(srcDir) }.getOrNull()?.let { out += writeText(outDir, "trips-meta.txt", it, ids, masked) }
         runCatching { tripDigest(srcDir) }.getOrNull()?.let { out += writeText(outDir, "trip-minutes.txt", it, ids, masked) }

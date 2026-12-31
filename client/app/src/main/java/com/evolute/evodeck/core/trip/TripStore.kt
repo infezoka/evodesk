@@ -4,8 +4,9 @@ import android.content.Context
 import java.io.File
 
 /**
- * Файлы статистики: `trips/live.stats` (текущая поездка, пишет владелец потока,
- * читают UI и виджет), `trips/trip_*.stats` (итог поездки) и CSV рядом.
+ * Итоговые файлы: `trips/trip_*.stats` и CSV; текущая поездка передаётся через
+ * RAM-канал [TripLiveBus]. `trips/live.stats` больше не пишется (старый файл
+ * удаляется при старте записи).
  */
 object TripStore {
     private const val DIR = "trips"
@@ -16,15 +17,21 @@ object TripStore {
 
     fun liveFile(ctx: Context): File = File(dir(ctx), LIVE)
 
-    fun readLive(ctx: Context): TripStats? =
-        TripStatsCodec.decode(runCatching { liveFile(ctx).readText() }.getOrNull())
+    fun readLive(ctx: Context, waitMs: Long = 0L): TripStats? {
+        readLiveFromBus(waitMs)?.let { return it }
+        return TripStatsCodec.decode(runCatching { liveFile(ctx).readText() }.getOrNull())
+    }
 
-    /** `false` — запись не идёт: файл не обновлялся больше [staleMs]. */
+    /** Живой снимок из RAM-канала; файл на флэше не участвует. */
+    fun readLiveFromBus(waitMs: Long = 0L): TripStats? =
+        TripStatsCodec.decode(TripLiveBus.latestText(waitMs))
+
+    /** `false` — запись не идёт: данные не обновлялись больше [staleMs]. */
     fun liveFresh(ctx: Context, stats: TripStats?, now: Long, staleMs: Long = 5_000L): Boolean =
-        stats != null && stats.endWall > 0 && now - stats.endWall in 0..staleMs
+        isFresh(stats, now, staleMs)
 
-    fun writeLive(ctx: Context, stats: TripStats) =
-        writeAtomic(liveFile(ctx), TripStatsCodec.fileText(stats))
+    fun isFresh(stats: TripStats?, now: Long, staleMs: Long = 5_000L): Boolean =
+        stats != null && stats.endWall > 0 && now - stats.endWall in 0..staleMs
 
     fun clearLive(ctx: Context) {
         runCatching { liveFile(ctx).delete() }
@@ -84,7 +91,9 @@ object TripStore {
      * перечитывал бы десятки мегабайт CSV.
      */
     fun history(ctx: Context, limit: Int = 20, replay: Int = 3): List<Pair<File, TripStats>> {
+        val activePath = activeCsvNoWait(ctx)?.path
         val files = dir(ctx).listFiles { f -> f.isFile && f.name.startsWith("trip_") && f.name.endsWith(".csv") }
+            ?.filter { it.path != activePath }
             ?.sortedByDescending { it.lastModified() }
             ?.take(limit)
             ?: return emptyList()
@@ -136,22 +145,44 @@ object TripStore {
         }
     }
 
+    private fun activeCsvNoWait(ctx: Context): File? {
+        runCatching { com.evolute.evodeck.core.TripLogger.currentFile() }.getOrNull()?.let { return it }
+        val now = System.currentTimeMillis()
+        TripStatsCodec.decode(TripLiveBus.cachedText())?.let {
+            if (liveFresh(ctx, it, now)) {
+                return dir(ctx).listFiles { f ->
+                    f.isFile && f.name.startsWith("trip_") && f.name.endsWith(".csv")
+                }?.maxByOrNull { it.lastModified() }
+            }
+        }
+        val newest = dir(ctx).listFiles { f ->
+            f.isFile && f.name.startsWith("trip_") && f.name.endsWith(".csv")
+        }?.maxByOrNull { it.lastModified() } ?: return null
+        return newest.takeIf { looksActive(it, now) }
+    }
+
+    /** Без sidecar свежий CSV может быть недописанной активной поездкой; старый — уже упавшая запись. */
+    internal fun looksActive(csv: File, now: Long): Boolean =
+        !sidecar(csv).isFile && now - csv.lastModified() in 0..ACTIVE_GRACE_MS
+
     /** Читает до [keep] sidecar — звать только из фонового потока (см. TripLogger.start). */
     fun prune(ctx: Context, keep: Int = 20) = pruneDir(dir(ctx), keep)
 
     /** Предел на все CSV: сотня длинных поездок заняла бы гигабайт. */
     const val MAX_BYTES = 500_000_000L
+    /** Свежий newest без sidecar считаем активным не дольше этого (буфер 64КБ успевает сброситься). */
+    internal const val ACTIVE_GRACE_MS = 120_000L
     /** Последние поездки не удаляем и сверх предела. */
     private const val PROTECTED = 10
 
     /** @return имена удалённых поездок, которые так и не были отправлены */
-    fun pruneDir(dir: File, keep: Int, maxBytes: Long = MAX_BYTES): List<String> {
+    fun pruneDir(dir: File, keep: Int, maxBytes: Long = MAX_BYTES, cancel: () -> Boolean = { false }): List<String> {
         val unsent = ArrayList<String>()
-        runCatching { pruneFiles(dir, keep, maxBytes, unsent) }
+        runCatching { pruneFiles(dir, keep, maxBytes, unsent, cancel) }
         return unsent
     }
 
-    private fun pruneFiles(dir: File, keep: Int, maxBytes: Long, unsent: MutableList<String>) {
+    private fun pruneFiles(dir: File, keep: Int, maxBytes: Long, unsent: MutableList<String>, cancel: () -> Boolean) {
         val all = dir.listFiles { f -> f.isFile && f.name.startsWith("trip_") && f.name.endsWith(".csv") }
             ?.sortedByDescending { it.lastModified() }
             ?: return
@@ -159,7 +190,7 @@ object TripStore {
         all.filter { f ->
             val st = sidecarStats(f)
             (st != null && st.endWall <= 0L) || (st == null && f.length() < 512L)
-        }.forEach { csv -> deleteTrip(csv) }
+        }.forEach { csv -> if (!cancel()) deleteTrip(csv) }
         // Лишние: сначала отправленные, потом остальные; внутри — старые первыми.
         val left = all.filter { it.isFile }
         var count = left.size
@@ -167,12 +198,14 @@ object TripStore {
         val spare = left.drop(minOf(keep, PROTECTED)).asReversed()
         val (sent, waiting) = spare.partition { TripUploadPlan.marker(it).isFile }
         for (csv in sent + waiting) {
+            if (cancel()) break
             if (count <= keep && bytes <= maxBytes) break
             count--
             bytes -= csv.length()
             if (!TripUploadPlan.marker(csv).isFile) unsent += csv.name
             deleteTrip(csv)
         }
+        if (cancel()) return
         // Недописанные временные файлы: процесс закрыли между записью и переименованием.
         val hourAgo = System.currentTimeMillis() - 3600_000L
         dir.listFiles { f -> f.isFile && f.name.endsWith(".tmp") && f.lastModified() < hourAgo }?.forEach { it.delete() }

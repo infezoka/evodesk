@@ -2877,6 +2877,16 @@ class DashboardActivity : ComponentActivity() {
             val f = File(dir, "vehicle.json")
             if (runCatching { f.writeText(json) }.isSuccess) extras += f
         }
+        runCatching {
+            val live = com.evolute.evodeck.core.TripLogger.stats()
+                ?: com.evolute.evodeck.core.trip.TripStore.readLive(this, 300L)
+            if (live != null && com.evolute.evodeck.core.trip.TripStore.liveFresh(this, live, System.currentTimeMillis())) {
+                val f = File(dir, "live.stats")
+                if (runCatching { f.writeText(com.evolute.evodeck.core.trip.TripStatsCodec.fileText(live)) }.isSuccess) {
+                    extras += f
+                }
+            }
+        }
         // Сбор зовёт наши же скрипты: свежие после обновления раскладываем один раз, а не на каждую команду.
         if (ids != null) runCatching { adbShell.shell(com.evolute.evodeck.core.Deadline.after(8_000L), "true") }
         extras += com.evolute.evodeck.core.DeviceDiag.collect(dir, stamp, ids, masked) { cmd, ms -> diag.ask(cmd, ms) }
@@ -2915,7 +2925,10 @@ class DashboardActivity : ComponentActivity() {
                 startActivity(android.content.Intent.createChooser(i, "Поделиться поездкой"))
             }
             .setNeutralButton("Удалить") { _, _ ->
-                if (com.evolute.evodeck.core.TripLogger.delete(f)) toast("Удалено") else toast("Не удалось удалить")
+                Thread {
+                    val ok = com.evolute.evodeck.core.TripLogger.delete(f)
+                    runOnUiThread { if (ok) toast("Удалено") else toast("Не удалось удалить") }
+                }.start()
             }
             .setNegativeButton("Закрыть", null)
             .show()
