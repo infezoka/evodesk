@@ -288,7 +288,7 @@ class UploadReliabilityTest {
         assertEquals(LogOutbox.MAX_PACKAGES, File(tmp.root, "outbox").list()!!.size)
         val got = ArrayList<String>()
         outbox().flush(force = true) { _, part -> got += part.map { it.name } }
-        assertEquals(listOf("j2.log", "j3.log", "j4.log"), got)
+        assertEquals(listOf("j3.log", "j4.log"), got)
         // Вечно не лежит и вечно не шлётся.
         outbox().put(listOf(file("old.log")), "d", "diag", null, e)
         repeat(40) {

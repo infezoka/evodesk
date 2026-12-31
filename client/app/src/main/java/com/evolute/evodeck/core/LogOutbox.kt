@@ -202,10 +202,10 @@ internal class LogOutbox(
     companion object {
         const val DIR = "log-outbox"
         private const val META = "meta"
-        const val MAX_PACKAGES = 3
-        const val MAX_BYTES = 32_000_000L
-        const val MAX_TRIES = 12
-        const val MAX_AGE_MS = 14 * 24 * 3600_000L
+        const val MAX_PACKAGES = 2
+        const val MAX_BYTES = 12_000_000L
+        const val MAX_TRIES = 6
+        const val MAX_AGE_MS = 3 * 24 * 3600_000L
         private const val STALE_MS = 3600_000L
     }
 }
