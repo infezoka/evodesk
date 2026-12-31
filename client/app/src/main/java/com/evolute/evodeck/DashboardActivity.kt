@@ -228,6 +228,19 @@ class DashboardActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("features", MODE_PRIVATE) }
     private lateinit var adbShell: AdbShell
     private val toggleStates = mutableStateMapOf<String, Boolean>()
+    private val coverModes = mutableStateMapOf<String, com.evolute.evodeck.core.CoverBridge.CoverMode>()
+    private val coverPrefsListener =
+        android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == com.evolute.evodeck.core.CoverBridge.PREF_MODE || key == "f_cluster_cover") {
+                runOnUiThread {
+                    coverModes[com.evolute.evodeck.core.CoverBridge.FEATURE_ID] =
+                        com.evolute.evodeck.core.CoverBridge.mode(this)
+                    toggleStates[com.evolute.evodeck.core.CoverBridge.FEATURE_ID] =
+                        com.evolute.evodeck.core.CoverBridge.isEnabled(this)
+                    uiTick++
+                }
+            }
+        }
     private var pendingInstall by mutableStateOf<PendingInstall?>(null)
 
     /** Тумблеры, для которых сейчас работает apply-скрипт. */
@@ -289,6 +302,8 @@ class DashboardActivity : ComponentActivity() {
         // Обложка по умолчанию ВКЛ: без сохранённого значения prefs дали бы false.
         toggleStates[com.evolute.evodeck.core.CoverBridge.FEATURE_ID] =
             com.evolute.evodeck.core.CoverBridge.isEnabled(this)
+        coverModes[com.evolute.evodeck.core.CoverBridge.FEATURE_ID] =
+            com.evolute.evodeck.core.CoverBridge.mode(this)
         setContent { EvoTheme { DashboardScreen() } }
         if (intent.getBooleanExtra(EXTRA_PICK_APK, false)) pickApk()
         if (intent.getBooleanExtra(EXTRA_PICK_APK_ROOT, false)) pickApk()
@@ -304,9 +319,25 @@ class DashboardActivity : ComponentActivity() {
         runCatching { VoiceBridgeService.refresh(applicationContext) }
     }
 
+    override fun onStart() {
+        super.onStart()
+        runCatching { prefs.registerOnSharedPreferenceChangeListener(coverPrefsListener) }
+    }
+
+    override fun onStop() {
+        runCatching { prefs.unregisterOnSharedPreferenceChangeListener(coverPrefsListener) }
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         uiTick++
+        runCatching {
+            coverModes[com.evolute.evodeck.core.CoverBridge.FEATURE_ID] =
+                com.evolute.evodeck.core.CoverBridge.mode(this)
+            toggleStates[com.evolute.evodeck.core.CoverBridge.FEATURE_ID] =
+                com.evolute.evodeck.core.CoverBridge.isEnabled(this)
+        }
         // Вернулись из настроек ГУ, где включили «Отладку по USB» (так советует ошибка обновления).
         thread { runCatching { com.evolute.evodeck.core.AdbPersist.catchUp(applicationContext, "dashboard") } }
     }
@@ -671,6 +702,10 @@ class DashboardActivity : ComponentActivity() {
     private fun featureHint(f: Feature, soon: Boolean): String = when {
         soon -> "Скоро"
         f.id == com.evolute.evodeck.core.VoiceReturn.ACTION_ID -> "Выполняет сразу"
+        f.id == com.evolute.evodeck.core.CoverBridge.FEATURE_ID -> {
+            val m = coverModes[f.id] ?: com.evolute.evodeck.core.CoverBridge.mode(this)
+            "Режим: ${com.evolute.evodeck.core.CoverBridge.label(m)} — нажмите для переключения"
+        }
         f.kind == Kind.ACTION -> "Открывает диалог"
         else -> "Управляется из EvoDeck"
     }
@@ -678,7 +713,12 @@ class DashboardActivity : ComponentActivity() {
     @Composable
     private fun FeatureCard(f: Feature) {
         val soon = f.kind == Kind.SOON
-        val on = toggleStates[f.id] == true
+        val isCover = f.id == com.evolute.evodeck.core.CoverBridge.FEATURE_ID
+        val coverMode = if (isCover) {
+            coverModes[f.id] ?: com.evolute.evodeck.core.CoverBridge.mode(this)
+        } else null
+        val on = if (isCover) coverMode != com.evolute.evodeck.core.CoverBridge.CoverMode.STOCK
+        else toggleStates[f.id] == true
         val working = busy[f.id] == true
         val active = f.kind == Kind.TOGGLE && on
         val shape = RoundedCornerShape(22.dp)
@@ -695,7 +735,9 @@ class DashboardActivity : ComponentActivity() {
                 .border(1.dp, if (active) EvoAccent.copy(alpha = 0.32f) else EvoLine.copy(alpha = 0.9f), shape)
                 .then(
                     when (f.kind) {
-                        Kind.TOGGLE -> Modifier.clickable(enabled = !working) { onToggle(f, !on) }
+                        Kind.TOGGLE -> Modifier.clickable(enabled = !working) {
+                            if (isCover) onCoverCycle() else onToggle(f, !on)
+                        }
                         Kind.ACTION -> Modifier.clickable { onAction(f) }
                         Kind.SOON -> Modifier
                     }
@@ -722,6 +764,14 @@ class DashboardActivity : ComponentActivity() {
                 when (f.kind) {
                     Kind.TOGGLE -> when {
                         working -> Badge("применяю…", EvoAccent)
+                        isCover && coverMode == com.evolute.evodeck.core.CoverBridge.CoverMode.STOCK ->
+                            Badge("выключено", EvoMuted)
+                        isCover -> Badge(
+                            "● " + com.evolute.evodeck.core.CoverBridge.label(
+                                coverMode ?: com.evolute.evodeck.core.CoverBridge.CoverMode.EVODECK
+                            ),
+                            EvoOk
+                        )
                         on -> Badge("● включено", EvoOk)
                         else -> Badge("выключено", EvoMuted)
                     }
@@ -755,7 +805,13 @@ class DashboardActivity : ComponentActivity() {
                 )
                 Spacer(Modifier.width(10.dp))
                 when (f.kind) {
-                    Kind.TOGGLE -> Switch(
+                    Kind.TOGGLE -> if (isCover) {
+                        CoverModePill(
+                            coverMode ?: com.evolute.evodeck.core.CoverBridge.CoverMode.EVODECK,
+                            enabled = !working,
+                            onClick = { onCoverCycle() }
+                        )
+                    } else Switch(
                         checked = on,
                         enabled = !working,
                         onCheckedChange = { onToggle(f, it) },
@@ -777,6 +833,25 @@ class DashboardActivity : ComponentActivity() {
                     Kind.SOON -> Text("в разработке", fontSize = 13.sp, color = EvoMuted)
                 }
             }
+        }
+    }
+
+    @Composable
+    private fun CoverModePill(mode: com.evolute.evodeck.core.CoverBridge.CoverMode, enabled: Boolean, onClick: () -> Unit) {
+        val stock = mode == com.evolute.evodeck.core.CoverBridge.CoverMode.STOCK
+        val bg = if (stock) EvoLine else EvoAccent.copy(alpha = 0.45f)
+        val fg = if (stock) EvoMuted else EvoFg
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(bg)
+                .then(Modifier.clickable(enabled = enabled) { onClick() })
+                .padding(horizontal = 14.dp, vertical = 8.dp)
+        ) {
+            Text(
+                com.evolute.evodeck.core.CoverBridge.label(mode),
+                fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = fg, maxLines = 1
+            )
         }
     }
 
@@ -1052,6 +1127,30 @@ class DashboardActivity : ComponentActivity() {
         }
         lifecycleScope.launch(Dispatchers.IO) {
             MapsController.recover(this@DashboardActivity)
+        }
+    }
+
+    private fun onCoverCycle() {
+        val f = FeatureCatalog.byId(com.evolute.evodeck.core.CoverBridge.FEATURE_ID) ?: return
+        if (busy[f.id] == true) return
+        val cur = com.evolute.evodeck.core.CoverBridge.mode(this)
+        coverModes[f.id] = cur
+        val next = com.evolute.evodeck.core.CoverBridge.nextMode(cur)
+        coverModes[f.id] = next
+        toggleStates[f.id] = next != com.evolute.evodeck.core.CoverBridge.CoverMode.STOCK
+        busy[f.id] = true
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching { com.evolute.evodeck.core.CoverBridge.applyMode(this@DashboardActivity, next) }
+            }
+            busy.remove(f.id)
+            res.onSuccess { toast("${f.title}: ${com.evolute.evodeck.core.CoverBridge.label(next)} — ${it.take(120)}") }
+                .onFailure {
+                    coverModes[f.id] = cur
+                    toggleStates[f.id] = cur != com.evolute.evodeck.core.CoverBridge.CoverMode.STOCK
+                    Journal.err(f.title, it)
+                    toast("${f.title}: ${it.message}")
+                }
         }
     }
 

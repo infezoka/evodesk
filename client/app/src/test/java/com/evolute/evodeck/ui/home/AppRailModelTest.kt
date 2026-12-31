@@ -160,4 +160,12 @@ class AppRailModelTest {
     fun versionLabel() {
         assertEquals("v1.80 · test", AppRailModel.versionLabel("1.80", "test"))
     }
+
+    @Test
+    fun coverBadgeCountsEvodeckAndHiddenButNotStock() {
+        val id = com.evolute.evodeck.core.CoverBridge.FEATURE_ID
+        val section = FeatureCatalog.byId(id)!!.section
+        assertEquals(mapOf(section to "1"), AppRailModel.badges(mapOf(id to true)))
+        assertEquals(emptyMap<String, String>(), AppRailModel.badges(mapOf(id to false)))
+    }
 }

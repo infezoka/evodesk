@@ -171,6 +171,15 @@ class HomeActivity : ComponentActivity() {
      * возврат на главный экран обновляет счётчики, без работы на каждый кадр.
      */
     private var railBadges by mutableStateOf<Map<String, String>>(emptyMap())
+    private val coverPrefsListener =
+        android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == com.evolute.evodeck.core.CoverBridge.PREF_MODE || key == "f_cluster_cover") {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val badges = AppRailState.badges(applicationContext)
+                    kotlinx.coroutines.withContext(Dispatchers.Main) { if (badges != railBadges) railBadges = badges }
+                }
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -244,6 +253,10 @@ class HomeActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        runCatching {
+            getSharedPreferences("features", MODE_PRIVATE)
+                .registerOnSharedPreferenceChangeListener(coverPrefsListener)
+        }
         com.evolute.evodeck.core.autostart.SelfLaunch.homeResumed = true
         val app = applicationContext
         val first = !resumedOnce
@@ -277,6 +290,10 @@ class HomeActivity : ComponentActivity() {
 
     override fun onPause() {
         com.evolute.evodeck.core.autostart.SelfLaunch.homeResumed = false
+        runCatching {
+            getSharedPreferences("features", MODE_PRIVATE)
+                .unregisterOnSharedPreferenceChangeListener(coverPrefsListener)
+        }
         super.onPause()
     }
 

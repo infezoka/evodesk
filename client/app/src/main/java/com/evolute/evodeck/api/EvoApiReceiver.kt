@@ -59,16 +59,27 @@ class EvoApiReceiver : BroadcastReceiver() {
         }
         val feature = apiToggleFeature(intent.getStringExtra("feature")) ?: return
         val on = intent.getBooleanExtra("on", true)
+        val modeExtra = intent.getStringExtra("mode")
         val pending = goAsync()
         thread(name = "EvoApiApply") {
             val key = "f_${feature.id}"
             val before = if (prefs.contains(key)) prefs.getBoolean(key, false) else null
             try {
-                // «Выкл» — сначала в prefs: пока идёт скрипт, хранитель по ним же вернул бы функцию обратно.
-                if (!on) prefs.edit().putBoolean(key, false).commit()
-                CapabilityExecutor.apply(ctx, feature, on, source = "api")
-                // API-переключение должно пережить reboot и совпадать с UI.
-                prefs.edit().putBoolean(key, on).commit()
+                var appliedOn = on
+                if (feature.id == com.evolute.evodeck.core.CoverBridge.FEATURE_ID && !modeExtra.isNullOrBlank()) {
+                    val mode = com.evolute.evodeck.core.CoverBridge.CoverMode.values()
+                        .firstOrNull { it.pref == modeExtra }
+                        ?: throw IllegalArgumentException("cover mode: $modeExtra")
+                    com.evolute.evodeck.core.CoverBridge.applyMode(ctx, mode, "api")
+                    appliedOn = mode != com.evolute.evodeck.core.CoverBridge.CoverMode.STOCK
+                    prefs.edit().putBoolean(key, appliedOn).commit()
+                } else {
+                    // «Выкл» — сначала в prefs: пока идёт скрипт, хранитель по ним же вернул бы функцию обратно.
+                    if (!on) prefs.edit().putBoolean(key, false).commit()
+                    CapabilityExecutor.apply(ctx, feature, on, source = "api")
+                    // API-переключение должно пережить reboot и совпадать с UI.
+                    prefs.edit().putBoolean(key, on).commit()
+                }
                 if (feature.id == "wheel_remap") {
                     if (on) WheelKeyService.start(ctx) else WheelKeyService.stop(ctx)
                 }

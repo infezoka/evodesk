@@ -38,6 +38,7 @@ extern int clock_gettime(int clk_id, struct evo_timespec *tp);
 
 static int logfd = -1;
 static int flagfd = -1;
+static int hidefd = -1;
 static int alivefd = -1;
 static volatile int running = 0;
 
@@ -73,6 +74,14 @@ static int flag_on(void) {
     char b[4];
     memset(b, 0, sizeof(b));
     ssize_t n = pread(flagfd, b, sizeof(b) - 1, 0);
+    return n > 0 && b[0] == '1';
+}
+
+static int flag_hide(void) {
+    if (hidefd < 0) return 0;
+    char b[4];
+    memset(b, 0, sizeof(b));
+    ssize_t n = pread(hidefd, b, sizeof(b) - 1, 0);
     return n > 0 && b[0] == '1';
 }
 
@@ -753,13 +762,13 @@ static jobject map_without(JNIEnv *env, struct ids *I, jobject oldMap, jobject a
         jobject k = (*env)->CallStaticObjectMethod(env, I->c_integer, I->integer_valueof, (jint)TAG_SRC);
         if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); k = NULL; }
         if (k) {
-            (*env)->CallObjectMethod(env, nm, I->map_remove, k);
+            { jobject _o = (*env)->CallObjectMethod(env, nm, I->map_remove, k); if (_o) (*env)->DeleteLocalRef(env, _o); }
             if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
             (*env)->DeleteLocalRef(env, k);
         }
     }
     if (addKey && addVal) {
-        (*env)->CallObjectMethod(env, nm, I->map_put, addKey, addVal);
+        { jobject _o = (*env)->CallObjectMethod(env, nm, I->map_put, addKey, addVal); if (_o) (*env)->DeleteLocalRef(env, _o); }
         if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     }
     return nm;
@@ -888,6 +897,67 @@ static void free_ids(JNIEnv *env, struct ids *I) {
     memset(I, 0, sizeof(*I));
 }
 
+/* Скрывает/возвращает корневую карточку media.listen 240x232 (как gt_coverhook.c):
+ * alpha=0/1 без изменения visibility и логики процесса. */
+static void apply_hide(JNIEnv *env, int hide) {
+    if ((*env)->PushLocalFrame(env, 32) != 0) return;
+    jclass wmg = (*env)->FindClass(env, "android/view/WindowManagerGlobal");
+    jclass listCls = (*env)->FindClass(env, "java/util/ArrayList");
+    jclass viewCls = (*env)->FindClass(env, "android/view/View");
+    jclass lpCls = (*env)->FindClass(env, "android/view/WindowManager$LayoutParams");
+    if (wmg && listCls && viewCls && lpCls && !(*env)->ExceptionCheck(env)) {
+        jmethodID getInstance = (*env)->GetStaticMethodID(env, wmg, "getInstance",
+                "()Landroid/view/WindowManagerGlobal;");
+        jfieldID fViews = (*env)->GetFieldID(env, wmg, "mViews", "Ljava/util/ArrayList;");
+        jmethodID listSize = (*env)->GetMethodID(env, listCls, "size", "()I");
+        jmethodID listGet = (*env)->GetMethodID(env, listCls, "get", "(I)Ljava/lang/Object;");
+        jmethodID getLp = (*env)->GetMethodID(env, viewCls, "getLayoutParams",
+                "()Landroid/view/ViewGroup$LayoutParams;");
+        jmethodID getAlpha = (*env)->GetMethodID(env, viewCls, "getAlpha", "()F");
+        jmethodID setAlpha = (*env)->GetMethodID(env, viewCls, "setAlpha", "(F)V");
+        jfieldID fW = (*env)->GetFieldID(env, lpCls, "width", "I");
+        jfieldID fH = (*env)->GetFieldID(env, lpCls, "height", "I");
+        if (getInstance && fViews && listSize && listGet && getLp && getAlpha && setAlpha && fW && fH &&
+                !(*env)->ExceptionCheck(env)) {
+            jobject inst = (*env)->CallStaticObjectMethod(env, wmg, getInstance);
+            if (inst && !(*env)->ExceptionCheck(env)) {
+                jobject views = (*env)->GetObjectField(env, inst, fViews);
+                if (views && !(*env)->ExceptionCheck(env)) {
+                    jint sz = (*env)->CallIntMethod(env, views, listSize);
+                    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); sz = 0; }
+                    float want = hide ? 0.0f : 1.0f;
+                    for (jint i = 0; i < sz; i++) {
+                        jobject v = (*env)->CallObjectMethod(env, views, listGet, i);
+                        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); v = NULL; }
+                        if (!v) continue;
+                        jobject lp = (*env)->CallObjectMethod(env, v, getLp);
+                        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); lp = NULL; }
+                        if (lp) {
+                            jint w = (*env)->GetIntField(env, lp, fW);
+                            jint h = (*env)->GetIntField(env, lp, fH);
+                            if (!(*env)->ExceptionCheck(env) && w == 240 && h == 232) {
+                                jfloat a = (*env)->CallFloatMethod(env, v, getAlpha);
+                                if (!(*env)->ExceptionCheck(env) &&
+                                        (hide ? (a > 0.01f) : (a < 0.99f))) {
+                                    (*env)->CallVoidMethod(env, v, setAlpha, want);
+                                    (*env)->ExceptionClear(env);
+                                }
+                                (*env)->ExceptionClear(env);
+                            }
+                            (*env)->DeleteLocalRef(env, lp);
+                        }
+                        (*env)->DeleteLocalRef(env, v);
+                    }
+                    (*env)->DeleteLocalRef(env, views);
+                }
+                (*env)->DeleteLocalRef(env, inst);
+            }
+        }
+    }
+    (*env)->ExceptionClear(env);
+    (*env)->PopLocalFrame(env, NULL);
+}
+
 static void *loop_thread(void *arg) {
     (void)arg;
     struct ids I;
@@ -916,6 +986,7 @@ static void *loop_thread(void *arg) {
         clear_exc(env, "init_ids retry");
         if (framed) (*env)->PopLocalFrame(env, NULL);
         if (!ready) {
+            apply_hide(env, flag_hide());
             free_ids(env, &I);
             // heartbeat, чтобы хранитель не считал хук мёртвым и не перезапускал media.listen.
             if (alivefd >= 0) {
@@ -948,15 +1019,29 @@ static void *loop_thread(void *arg) {
             (void)!write(alivefd, ab, (size_t)an);
             (void)ftruncate(alivefd, an);
         }
+        if (flagfd < 0) flagfd = open("/data/local/tmp/evodeck/run/cover.on", O_RDONLY);
+        if (hidefd < 0) hidefd = open("/data/local/tmp/evodeck/run/cover.hide", O_RDONLY);
+        int hide = flag_hide();
+        apply_hide(env, hide);
         int on = flag_on();
         if (!on) {
             if (wasOn) {
-                clear_source(env, &I);
+                if ((*env)->PushLocalFrame(env, 16) == 0) {
+                    clear_source(env, &I);
+                    (*env)->PopLocalFrame(env, NULL);
+                } else {
+                    clear_source(env, &I);
+                    (*env)->ExceptionClear(env);
+                }
                 lastKey[0] = 0;
+                lastMetaKey[0] = 0;
+                lastCover[0] = 0;
+                lastCoverAt = 0;
+                lastChosen[0] = 0;
                 lastState = -1;
             }
             wasOn = 0;
-            usleep(5000000);
+            usleep(hide ? 700000 : 2000000);
             continue;
         }
         wasOn = 1;
@@ -1100,10 +1185,13 @@ static void *loop_thread(void *arg) {
 }
 
 __attribute__((constructor)) static void evo_init(void) {
-    logfd = open("/data/local/tmp/evodeck/logs/coverhook.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (access("/data/local/tmp/evodeck/run/script-log.on", F_OK) == 0) {
+        logfd = open("/data/local/tmp/evodeck/logs/coverhook.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+    }
     flagfd = open("/data/local/tmp/evodeck/run/cover.on", O_RDONLY);
+    hidefd = open("/data/local/tmp/evodeck/run/cover.hide", O_RDONLY);
     alivefd = open("/dev/evodeck/cover.alive", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    lg("init pid=%d uid=%d flagfd=%d alivefd=%d", (int)getpid(), (int)getuid(), flagfd, alivefd);
+    lg("init pid=%d uid=%d flagfd=%d hidefd=%d alivefd=%d", (int)getpid(), (int)getuid(), flagfd, hidefd, alivefd);
     running = 1;
     pthread_t th;
     if (pthread_create(&th, NULL, loop_thread, NULL) == 0) {

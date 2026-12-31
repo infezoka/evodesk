@@ -165,7 +165,7 @@ object FeatureCatalog {
         // название/исполнителя/обложку активного локального плеера через нативный хук.
         // Скрипта нет — Applier → CoverBridge; по умолчанию вкл.
         tgl(com.evolute.evodeck.core.CoverBridge.FEATURE_ID, S_CLUSTER, "Обложка трека на приборке",
-            "Штатная карточка media.listen: название, исполнитель и обложка",
+            "Штатная карточка media.listen: штатная / EvoDeck / скрыта",
             "", emptyList(), emptyList(),
             rollback = "выключить тумблер"),
 

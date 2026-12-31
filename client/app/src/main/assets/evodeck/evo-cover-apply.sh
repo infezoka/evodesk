@@ -13,28 +13,78 @@ HOOKLOG=$LOGS/coverhook.log
 STATUS=$DIR/status-cluster_cover
 TMP_STATUS=$RUN/cover-status
 FLAG=$RUN/cover.on
+FLAG_HIDE=$RUN/cover.hide
 HOOK=$BIN/evo-coverhook64.so
 INJ=$BIN/evo-inject64
 
-evo_cmd "${1:-}"
+CMD=${1:-}
+ARG=${2:-}
+case "$CMD" in
+    on|off|apply) evo_cmd "$CMD" ;;
+    stock|evodeck|hidden) ;;
+    *) echo "APPLY_FAIL $TAG bad-command"; exit 1 ;;
+esac
 evo_killed
 evo_log_init
 
-if [ "$CMD" = "apply" ]; then
-    evo_read "$STATUS"
-    case "$EVO_VAL" in off) CMD=off ;; *) CMD=on ;; esac
-fi
+flag_set() {
+    _ff=$1; _fv=$2
+    evo_read "$_ff"
+    [ "$EVO_VAL" = "$_fv" ] && return 0
+    { printf '%s\n' "$_fv" > "$_ff"; } 2>/dev/null
+    chmod 666 "$_ff" 2>/dev/null
+}
+flag_put() { flag_set "$FLAG" "$1"; }
 
-flag_put() {
-    evo_read "$FLAG"
-    [ "$EVO_VAL" = "$1" ] && return 0
-    { printf '%s\n' "$1" > "$FLAG"; } 2>/dev/null
-    chmod 666 "$FLAG" 2>/dev/null
+MODE=
+case "$CMD" in
+    stock|evodeck|hidden) MODE=$CMD ;;
+    on) MODE=evodeck ;;
+    off) MODE=stock ;;
+    apply)
+        if [ -n "$ARG" ]; then
+            MODE=$ARG
+        else
+            evo_read "$STATUS"
+            case "$EVO_VAL" in
+                stock|evodeck|hidden) MODE=$EVO_VAL ;;
+                on) MODE=evodeck ;;
+                off) MODE=stock ;;
+                *)
+                    evo_read "$FLAG_HIDE"
+                    if [ "$EVO_VAL" = 1 ]; then MODE=hidden; else
+                        evo_read "$FLAG"
+                        if [ "$EVO_VAL" = 1 ]; then MODE=evodeck; else MODE=stock; fi
+                    fi ;;
+            esac
+        fi ;;
+    *) echo "APPLY_FAIL $TAG bad-command"; exit 1 ;;
+esac
+case "$MODE" in stock|evodeck|hidden) ;; *) echo "APPLY_FAIL $TAG bad-mode"; exit 1 ;; esac
+
+if [ "$MODE" = stock ]; then
+    flag_set "$FLAG" 0
+    flag_set "$FLAG_HIDE" 0
+    evo_put stock "$STATUS" "$TMP_STATUS"
+    evo_log "stock"
+    echo "APPLY_OK $TAG stock"
+    exit 0
+fi
+set_mode_flags() {
+    if [ "$MODE" = hidden ]; then
+        flag_set "$FLAG_HIDE" 1
+        flag_set "$FLAG" 0
+    else
+        flag_set "$FLAG" 1
+        flag_set "$FLAG_HIDE" 0
+    fi
 }
 
 # Хук жив: heartbeat в /dev/evodeck/cover.alive — uptime (сек), пишется потоком раз в ~1 с.
 # Сравниваем с текущим /proc/uptime; date/mtime не используем (разъезжаются после NTP-синка).
 ALIVE=$PIDS/cover.alive
+HOOK_SHA=$(sha256sum "$HOOK" 2>/dev/null | awk '{print $1}')
+HASH_FILE=$RUN/cover.hook.sha
 # Не число (обрыв записи, мусор) — считаем протухшим: под set -u арифметика с ним уронила бы
 # скрипт без строки APPLY_*.
 alive_fresh() {
@@ -50,16 +100,11 @@ KILL_AT=$RUN/cover-kill-at
 # Не перезапускаем media.listen чаще раза в KILL_COOLDOWN с (как у bardim).
 KILL_COOLDOWN=1800
 
-if [ "$CMD" = "off" ]; then
-    flag_put 0
-    evo_put off "$STATUS" "$TMP_STATUS"
-    evo_log "off"
-    echo "APPLY_OK $TAG off"
-    exit 0
-fi
-
 [ -x "$INJ" ] || { echo "APPLY_FAIL $TAG no injector $INJ"; exit 1; }
 [ -f "$HOOK" ] || { echo "APPLY_FAIL $TAG no hook $HOOK"; exit 1; }
+# Файлы флагов должны существовать до загрузки .so: хук открывает их в конструкторе один раз.
+[ -f "$FLAG" ] || flag_set "$FLAG" 0
+[ -f "$FLAG_HIDE" ] || flag_set "$FLAG_HIDE" 0
 
 if ! evo_wait_pid com.seres.media.listen; then
     evo_log "no com.seres.media.listen pid"
@@ -68,14 +113,31 @@ if ! evo_wait_pid com.seres.media.listen; then
 fi
 
 if grep -qs 'evo-coverhook64.so' "/proc/$PID/maps" 2>/dev/null; then
-    if alive_fresh; then
+    if alive_fresh && [ -n "$HOOK_SHA" ] && [ "$(cat "$HASH_FILE" 2>/dev/null)" = "$HOOK_SHA" ]; then
         rm -f "$STALE_COUNT" 2>/dev/null
-        flag_put 1
-        evo_put on "$STATUS" "$TMP_STATUS"
+        set_mode_flags
+        evo_put "$MODE" "$STATUS" "$TMP_STATUS"
         evo_hb_label "$ALIVE"
-        echo "APPLY_OK $TAG already resident pid=$PID"
+        echo "APPLY_OK $TAG already resident pid=$PID mode=$MODE"
         exit 0
     fi
+    if alive_fresh; then
+        # В процессе старый хук (нет cover.hide/другая версия) — перезапускаем media.listen,
+        # чтобы новый .so инжектировался с нуля.
+        evo_log "hook version changed — restart host"
+        kill "$PID" 2>/dev/null
+        sleep 2
+        if ! evo_wait_pid com.seres.media.listen; then
+            evo_log "no host after version restart"
+            echo "APPLY_FAIL $TAG no host after version restart"
+            exit 2
+        fi
+        if grep -qs 'evo-coverhook64.so' "/proc/$PID/maps" 2>/dev/null; then
+            evo_log "old hook still resident after restart"
+            echo "APPLY_FAIL $TAG old hook still resident"
+            exit 1
+        fi
+    else
     # Два подряд stale-срабатывания (не дальше 10 мин друг от друга) — только тогда убиваем хост.
     # Счётчик: «<число> <uptime>»; не число (битый файл) — с нуля.
     _now=$(awk '{print int($1)}' /proc/uptime 2>/dev/null)
@@ -88,6 +150,8 @@ if grep -qs 'evo-coverhook64.so' "/proc/$PID/maps" 2>/dev/null; then
     _sc=$((_sc + 1))
     { printf '%s %s\n' "$_sc" "$_now" > "$STALE_COUNT"; } 2>/dev/null
     if [ "$_sc" -lt 2 ]; then
+        set_mode_flags
+        evo_put "$MODE" "$STATUS" "$TMP_STATUS"
         evo_log "stale hook pid=$PID (count=$_sc, ожидание)"
         echo "APPLY_RETRY $TAG stale count=$_sc"
         exit 0
@@ -97,6 +161,8 @@ if grep -qs 'evo-coverhook64.so' "/proc/$PID/maps" 2>/dev/null; then
     case "$_last" in ''|*[!0-9]*) _last=0 ;; esac
     if [ "$_last" -gt 0 ] && [ $((_now - _last)) -lt "$KILL_COOLDOWN" ]; then
         rm -f "$STALE_COUNT" 2>/dev/null
+        set_mode_flags
+        evo_put "$MODE" "$STATUS" "$TMP_STATUS"
         evo_log "stale hook pid=$PID — kill cooldown (last=$_last now=$_now)"
         echo "APPLY_RETRY $TAG stale cooldown"
         exit 0
@@ -116,6 +182,7 @@ if grep -qs 'evo-coverhook64.so' "/proc/$PID/maps" 2>/dev/null; then
         echo "APPLY_FAIL $TAG hook still resident"
         exit 1
     fi
+    fi
 fi
 
 if ! evo_lock media_listen; then
@@ -124,7 +191,6 @@ if ! evo_lock media_listen; then
     exit 1
 fi
 
-flag_put 1
 if evo_log_enabled; then
     { : > "$HOOKLOG"; } 2>/dev/null
     chmod 666 "$HOOKLOG" 2>/dev/null
@@ -145,13 +211,14 @@ RC=$?
 evo_enforce_restore
 
 if grep -qs 'evo-coverhook64.so' "/proc/$PID/maps" 2>/dev/null; then
-    evo_put on "$STATUS" "$TMP_STATUS"
+    if [ -n "$HOOK_SHA" ]; then evo_put_live "$HOOK_SHA" "$HASH_FILE"; fi
+    set_mode_flags
+    evo_put "$MODE" "$STATUS" "$TMP_STATUS"
     evo_hb_label "$ALIVE"
-    evo_log "ok pid=$PID rc=$RC"
-    echo "APPLY_OK $TAG on pid=$PID"
+    evo_log "ok pid=$PID rc=$RC mode=$MODE"
+    echo "APPLY_OK $TAG $MODE pid=$PID"
     exit 0
 fi
-flag_put 0
 evo_log "fail pid=$PID rc=$RC"
 echo "APPLY_FAIL $TAG inject rc=$RC"
 exit 1
