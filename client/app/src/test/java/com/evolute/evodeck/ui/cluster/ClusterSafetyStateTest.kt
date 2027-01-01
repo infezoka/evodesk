@@ -82,6 +82,20 @@ class ClusterSafetyStateTest {
     fun freshInstallIsNotBlocked() {
         assertFalse(s.isBlocked())
         assertTrue(s.begin())
+        assertTrue(s.isSessionOpen())
+    }
+
+    @Test
+    fun sessionOpenOnlyWhileRunning() {
+        assertFalse(s.isSessionOpen())
+        assertTrue(s.begin())
+        assertTrue(s.isSessionOpen())
+        s.endClean()
+        assertFalse(s.isSessionOpen())
+        assertTrue(s.begin())
+        assertTrue(s.isSessionOpen())
+        s.endCrash()
+        assertFalse(s.isSessionOpen())
     }
 
     @Test

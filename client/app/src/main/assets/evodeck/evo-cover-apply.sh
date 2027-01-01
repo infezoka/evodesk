@@ -99,6 +99,67 @@ STALE_COUNT=$RUN/cover-stale-count
 KILL_AT=$RUN/cover-kill-at
 # Не перезапускаем media.listen чаще раза в KILL_COOLDOWN с (как у bardim).
 KILL_COOLDOWN=1800
+LOCKED=0
+
+uptime_sec() {
+    _us=$(awk '{print int($1)}' /proc/uptime 2>/dev/null)
+    case "$_us" in ''|*[!0-9]*) _us=0 ;; esac
+    printf '%s\n' "$_us"
+}
+
+# 0 — пауза после последнего kill ещё действует. Метка из прошлой загрузки (uptime меньше)
+# паузой не считается.
+kill_pause_active() {
+    _last=$(cat "$KILL_AT" 2>/dev/null)
+    case "$_last" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$_last" -gt 0 ] || return 1
+    _last_now=$(uptime_sec)
+    [ "$_last" -le "$_last_now" ] || return 1
+    [ $((_last_now - _last)) -lt "$KILL_COOLDOWN" ]
+}
+
+# Метка kill пишется и читается обратно до kill: без неё следующий вызов снова убил бы хост.
+mark_kill() {
+    _mk_now=$(uptime_sec)
+    { printf '%s\n' "$_mk_now" > "$KILL_AT"; } 2>/dev/null || return 1
+    _mk_back=$(cat "$KILL_AT" 2>/dev/null)
+    [ "$_mk_back" = "$_mk_now" ]
+}
+
+# Пустой хеш — «неизвестно», а не «версия изменилась»: живой хук без хеша не убиваем.
+hook_hash_matches() {
+    [ -z "$HOOK_SHA" ] && return 0
+    [ "$(cat "$HASH_FILE" 2>/dev/null)" = "$HOOK_SHA" ]
+}
+
+ensure_inject_lock() {
+    [ "$LOCKED" = 1 ] && return 0
+    if ! evo_lock media_listen; then
+        evo_log "inject lock busy"
+        echo "APPLY_FAIL $TAG inject lock busy"
+        exit 1
+    fi
+    LOCKED=1
+    return 0
+}
+
+already_resident() {
+    rm -f "$STALE_COUNT" 2>/dev/null
+    set_mode_flags
+    evo_put "$MODE" "$STATUS" "$TMP_STATUS"
+    evo_hb_label "$ALIVE"
+    echo "APPLY_OK $TAG already resident pid=$PID mode=$MODE"
+    exit 0
+}
+
+retry_pause() {
+    rm -f "$STALE_COUNT" 2>/dev/null
+    set_mode_flags
+    evo_put "$MODE" "$STATUS" "$TMP_STATUS"
+    evo_log "$1"
+    echo "APPLY_RETRY $TAG $2"
+    exit 0
+}
 
 [ -x "$INJ" ] || { echo "APPLY_FAIL $TAG no injector $INJ"; exit 1; }
 [ -f "$HOOK" ] || { echo "APPLY_FAIL $TAG no hook $HOOK"; exit 1; }
@@ -113,40 +174,57 @@ if ! evo_wait_pid com.seres.media.listen; then
 fi
 
 if grep -qs 'evo-coverhook64.so' "/proc/$PID/maps" 2>/dev/null; then
-    if alive_fresh && [ -n "$HOOK_SHA" ] && [ "$(cat "$HASH_FILE" 2>/dev/null)" = "$HOOK_SHA" ]; then
-        rm -f "$STALE_COUNT" 2>/dev/null
-        set_mode_flags
-        evo_put "$MODE" "$STATUS" "$TMP_STATUS"
-        evo_hb_label "$ALIVE"
-        echo "APPLY_OK $TAG already resident pid=$PID mode=$MODE"
-        exit 0
+    if alive_fresh && hook_hash_matches; then
+        already_resident
     fi
     if alive_fresh; then
-        # В процессе старый хук (нет cover.hide/другая версия) — перезапускаем media.listen,
-        # чтобы новый .so инжектировался с нуля.
-        evo_log "hook version changed — restart host"
-        kill "$PID" 2>/dev/null
-        sleep 2
+        # Живой хук, непустой HOOK_SHA не совпал с записанным (или файла хеша нет):
+        # перезапускаем media.listen с той же паузой и замком, что и stale-ветка.
+        if kill_pause_active; then
+            retry_pause "hook version changed — kill cooldown" "version cooldown"
+        fi
+        ensure_inject_lock
         if ! evo_wait_pid com.seres.media.listen; then
             evo_log "no host after version restart"
             echo "APPLY_FAIL $TAG no host after version restart"
             exit 2
         fi
         if grep -qs 'evo-coverhook64.so' "/proc/$PID/maps" 2>/dev/null; then
-            evo_log "old hook still resident after restart"
-            echo "APPLY_FAIL $TAG old hook still resident"
-            exit 1
+            if alive_fresh && hook_hash_matches; then
+                already_resident
+            fi
+            if kill_pause_active; then
+                retry_pause "hook version changed — kill cooldown" "version cooldown"
+            fi
+            if ! mark_kill; then
+                evo_log "kill marker not written — host paused"
+                echo "APPLY_FAIL $TAG kill marker"
+                exit 1
+            fi
+            rm -f "$STALE_COUNT" 2>/dev/null
+            evo_log "hook version changed — restart host"
+            kill "$PID" 2>/dev/null
+            sleep 2
+            if ! evo_wait_pid com.seres.media.listen; then
+                evo_log "no host after version restart"
+                echo "APPLY_FAIL $TAG no host after version restart"
+                exit 2
+            fi
+            if grep -qs 'evo-coverhook64.so' "/proc/$PID/maps" 2>/dev/null; then
+                evo_log "old hook still resident after restart"
+                echo "APPLY_FAIL $TAG old hook still resident"
+                exit 1
+            fi
         fi
     else
     # Два подряд stale-срабатывания (не дальше 10 мин друг от друга) — только тогда убиваем хост.
     # Счётчик: «<число> <uptime>»; не число (битый файл) — с нуля.
-    _now=$(awk '{print int($1)}' /proc/uptime 2>/dev/null)
-    case "$_now" in ''|*[!0-9]*) _now=0 ;; esac
+    _now=$(uptime_sec)
     _sc=$(awk '{print $1}' "$STALE_COUNT" 2>/dev/null)
     _st=$(awk '{print $2}' "$STALE_COUNT" 2>/dev/null)
     case "$_sc" in ''|*[!0-9]*) _sc=0 ;; esac
     case "$_st" in ''|*[!0-9]*) _st=0 ;; esac
-    if [ "$_st" -gt 0 ] && [ $((_now - _st)) -gt 600 ]; then _sc=0; fi
+    if [ "$_st" -gt 0 ] && { [ "$_st" -gt "$_now" ] || [ $((_now - _st)) -gt 600 ]; }; then _sc=0; fi
     _sc=$((_sc + 1))
     { printf '%s %s\n' "$_sc" "$_now" > "$STALE_COUNT"; } 2>/dev/null
     if [ "$_sc" -lt 2 ]; then
@@ -157,39 +235,48 @@ if grep -qs 'evo-coverhook64.so' "/proc/$PID/maps" 2>/dev/null; then
         exit 0
     fi
     # Хук не инициализируется (другая сборка плеера) — это не должно стать циклом kill.
-    _last=$(cat "$KILL_AT" 2>/dev/null)
-    case "$_last" in ''|*[!0-9]*) _last=0 ;; esac
-    if [ "$_last" -gt 0 ] && [ $((_now - _last)) -lt "$KILL_COOLDOWN" ]; then
-        rm -f "$STALE_COUNT" 2>/dev/null
-        set_mode_flags
-        evo_put "$MODE" "$STATUS" "$TMP_STATUS"
-        evo_log "stale hook pid=$PID — kill cooldown (last=$_last now=$_now)"
-        echo "APPLY_RETRY $TAG stale cooldown"
-        exit 0
+    if kill_pause_active; then
+        retry_pause "stale hook pid=$PID — kill cooldown" "stale cooldown"
     fi
-    rm -f "$STALE_COUNT" 2>/dev/null
-    { printf '%s\n' "$_now" > "$KILL_AT"; } 2>/dev/null
-    evo_log "stale hook pid=$PID — restarting host (count=$_sc)"
-    kill "$PID" 2>/dev/null
-    sleep 2
+    ensure_inject_lock
     if ! evo_wait_pid com.seres.media.listen; then
         evo_log "no host after restart"
         echo "APPLY_FAIL $TAG no host after restart"
         exit 2
     fi
     if grep -qs 'evo-coverhook64.so' "/proc/$PID/maps" 2>/dev/null; then
-        evo_log "hook still resident after restart pid=$PID"
-        echo "APPLY_FAIL $TAG hook still resident"
-        exit 1
+        if alive_fresh && hook_hash_matches; then
+            already_resident
+        fi
+        if kill_pause_active; then
+            retry_pause "stale hook pid=$PID — kill cooldown" "stale cooldown"
+        fi
+        if ! mark_kill; then
+            evo_log "kill marker not written — host paused"
+            echo "APPLY_FAIL $TAG kill marker"
+            exit 1
+        fi
+        rm -f "$STALE_COUNT" 2>/dev/null
+        evo_log "stale hook pid=$PID — restarting host (count=$_sc)"
+        kill "$PID" 2>/dev/null
+        sleep 2
+        if ! evo_wait_pid com.seres.media.listen; then
+            evo_log "no host after restart"
+            echo "APPLY_FAIL $TAG no host after restart"
+            exit 2
+        fi
+        if grep -qs 'evo-coverhook64.so' "/proc/$PID/maps" 2>/dev/null; then
+            evo_log "hook still resident after restart pid=$PID"
+            echo "APPLY_FAIL $TAG hook still resident"
+            exit 1
+        fi
+    else
+        rm -f "$STALE_COUNT" 2>/dev/null
     fi
     fi
 fi
 
-if ! evo_lock media_listen; then
-    evo_log "inject lock busy"
-    echo "APPLY_FAIL $TAG inject lock busy"
-    exit 1
-fi
+ensure_inject_lock
 
 if evo_log_enabled; then
     { : > "$HOOKLOG"; } 2>/dev/null

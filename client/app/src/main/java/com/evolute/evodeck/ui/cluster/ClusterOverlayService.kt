@@ -53,6 +53,13 @@ class ClusterOverlayService : Service() {
     private var clusterDisplayId = Display.DEFAULT_DISPLAY
     private var appOpsWatcher: AppOpsManager.OnOpChangedListener? = null
     private var guard: Messenger? = null
+    /** Привязка к сторожу не завершилась за отведённое время — слой без сторожа не оставляем. */
+    private val bindTimeout = Runnable {
+        if (!ending && guard == null) {
+            Log.w(TAG, "guard bind timeout")
+            teardown()
+        }
+    }
     private val climateCal by lazy { ClimateCalibrationStore(this) }
     @Volatile private var ending = false
     @Volatile private var busFrame: VehicleBus.Frame? = null
@@ -119,6 +126,7 @@ class ClusterOverlayService : Service() {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             if (suspended) return
             if (service == null) { teardown(); return }
+            handler.removeCallbacks(bindTimeout)
             val m = Messenger(service)
             guard = m
             runCatching {
@@ -283,6 +291,8 @@ class ClusterOverlayService : Service() {
             teardown()
             return START_NOT_STICKY
         }
+        handler.removeCallbacks(bindTimeout)
+        handler.postDelayed(bindTimeout, BIND_TIMEOUT_MS)
         handler.removeCallbacks(beat)
         handler.removeCallbacks(updater)
         handler.post(updater)
@@ -319,6 +329,7 @@ class ClusterOverlayService : Service() {
         if (ending) return
         Log.i(TAG, "cluster display is off: layer suspended")
         suspended = true
+        handler.removeCallbacks(bindTimeout)
         handler.removeCallbacks(beat)
         handler.removeCallbacks(updater)
         handler.removeCallbacks(showRetry)
@@ -358,6 +369,7 @@ class ClusterOverlayService : Service() {
         // Отложенные повторы startLayer/beat/updater не должны ожить после destroy.
         vehicleSub?.close()
         vehicleSub = null
+        handler.removeCallbacks(bindTimeout)
         handler.removeCallbacksAndMessages(null)
         if (!ending) {
             sendBye()
@@ -638,6 +650,7 @@ class ClusterOverlayService : Service() {
     private fun teardown() {
         if (ending) return
         ending = true
+        handler.removeCallbacks(bindTimeout)
         handler.removeCallbacks(beat)
         handler.removeCallbacks(updater)
         vehicleSub?.close()
@@ -778,6 +791,7 @@ class ClusterOverlayService : Service() {
         private const val NOTIF_ID = 4182
         private const val SHOW_RETRY_MS = 60_000L
         private const val RESUME_DELAY_MS = 2_000L
+        private const val BIND_TIMEOUT_MS = 3_000L
         /** Значение карточки: число (со знаком/дробью), необязательный пробел, единица. */
         /**
          * Можно ли показать окно виджета. С 1.82 размещение свободное: только экран

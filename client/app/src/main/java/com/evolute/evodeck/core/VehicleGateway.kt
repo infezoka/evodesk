@@ -52,6 +52,13 @@ object VehicleGateway {
     private const val FRAME_MS = 250L
 
     /**
+     * `pkill` только для legacy-потока EvoDeck: период в шаблоне отличает его от
+     * такого же `watchhz` отдельного FogBrake (там 200 мс).
+     */
+    internal fun watchhzReapCommand(): String =
+        "pkill -f '[a]pp_process /system/bin EvoCar watchhz 86400 $FRAME_MS ' 2>/dev/null"
+
+    /**
      * ID, наличие которых в `raw` для `ClusterOverlayService.signal()` означает
      * «сигнал пришёл, значение достоверно». Остальные ID в `raw` не пишутся:
      * файл читает только слой приборки, а он сырые значения больше нигде не берёт.
@@ -714,9 +721,7 @@ object VehicleGateway {
                 adb.connect()
                 // ГУ успело проснуться: новый поток сам снял прежний EvoCar, а эта команда убила бы уже его.
                 if (!isRunning) adb.shell(
-                    "pkill -f '[E]voCar stream' 2>/dev/null; " +
-                        "pkill -f '[a]pp_process /system/bin EvoCar watchhz ' " +
-                        "2>/dev/null"
+                    "pkill -f '[E]voCar stream' 2>/dev/null; " + watchhzReapCommand()
                 )
             }
             runCatching { adb.close() }
@@ -883,12 +888,7 @@ object VehicleGateway {
             // Процесс этого стрима: stream/watchhz. Точечно, не трогая serve у FogBrake.
             runCatching { adb.shell("pkill -f '[E]voCar stream' 2>/dev/null") }
             ensureActive()
-            runCatching {
-                adb.shell(
-                    "pkill -f '[a]pp_process /system/bin EvoCar watchhz ' " +
-                        "2>/dev/null"
-                )
-            }
+            runCatching { adb.shell(watchhzReapCommand()) }
             ensureActive()
             runCatching { adb.shell("rm -f $FILE") }
             ensureActive()
@@ -1306,6 +1306,9 @@ object VehicleGateway {
         val a = dumpAfter ?: return emptyList()
         return RpmCapture.diffDumps(b, a).take(limit)
     }
+
+    /** Команда legacy-watchhz как её реально собирает поток (для проверки шаблона pkill). */
+    internal fun legacyWatchhzCommand(ids: String = ""): String = buildCommand(Mode.LEGACY, ids, inWindow = false)
 
     private fun buildCommand(mode: Mode, ids: String, inWindow: Boolean): String {
         val args = when (mode) {

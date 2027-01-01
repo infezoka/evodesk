@@ -82,9 +82,7 @@ class ClusterActivity : ComponentActivity() {
             val death = IBinder.DeathRecipient { handler.post { if (guard === m) finish() } }
             guardDeath = death
             runCatching { service.linkToDeath(death, 0) }.onFailure { finish(); return }
-            if (!began) {
-                if (!ClusterSafety.begin(this@ClusterActivity)) { finish(); return }
-                began = true
+            if (!vehicleHeld) {
                 VehicleGateway.start(this@ClusterActivity, owner = VEHICLE_OWNER)
                 vehicleHeld = true
             }
@@ -141,6 +139,10 @@ class ClusterActivity : ComponentActivity() {
         sessionOpen = true
         previewArg = preview
         ClusterSafety.setTarget(this, packageName)
+        // Сессия открывается до запуска сторожа: иначе при зависании до первого
+        // MSG_BEAT сторож не отличит превью от старой незакрытой сессии.
+        if (!ClusterSafety.begin(this)) { finish(); return }
+        began = true
         guardStarted = true
         ClusterGuardService.start(this)
         val bound = runCatching {
