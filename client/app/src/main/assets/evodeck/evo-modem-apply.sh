@@ -40,34 +40,38 @@ if [ "$CMD" = "restart" ] && [ "$(conf_enabled)" != "1" ]; then
     CMD=off
 fi
 
+daemon_pids() {
+    ps -A -o PID,ARGS 2>/dev/null | awk '
+        $1 ~ /^[0-9]+$/ && $2 ~ /(^|\/)sh$/ && $3 ~ /(^|\/)evo-modem\.sh$/ && $4 == "daemon" { print $1 }'
+}
 daemon_pid() {
-    [ -r /dev/evodeck/modem.pid ] || return 1
-    p=$(cat /dev/evodeck/modem.pid 2>/dev/null)
-    case "$p" in ''|*[!0-9]*) return 1 ;; esac
-    [ -r "/proc/$p/cmdline" ] || return 1
-    c=$(tr '\000' ' ' < "/proc/$p/cmdline" 2>/dev/null)
-    case "$c" in
-        *evo-modem.sh\ daemon*) printf '%s' "$p"; return 0 ;;
-    esac
+    _pids=$(daemon_pids)
+    for _p in $_pids; do
+        printf '%s\n' "$_p" > /dev/evodeck/modem.pid 2>/dev/null || true
+        printf '%s' "$_p"
+        return 0
+    done
     return 1
 }
 
-# Демон прошлой версии мог не писать pid-файл: один раз ищем по /proc и
-# запоминаем pid, чтобы off/restart гарантированно остановил старый процесс.
-daemon_pid_scan() {
-    p=$(daemon_pid 2>/dev/null) && { printf '%s' "$p"; return 0; }
-    for proc in /proc/[0-9]*; do
-        [ -r "$proc/cmdline" ] || continue
-        c=$(tr '\000' ' ' < "$proc/cmdline" 2>/dev/null)
-        case "$c" in
-            *evo-modem.sh\ daemon*)
-                p=${proc##*/}
-                printf '%s\n' "$p" > /dev/evodeck/modem.pid 2>/dev/null || true
-                printf '%s' "$p"
-                return 0 ;;
-        esac
-    done
-    return 1
+# На устройстве могли остаться демоны прежних версий без pid-файла или
+# несколько экземпляров после сбоев: останавливаем все, иначе они пишут
+# разное состояние и UI мигает «модем не найден» / «подключено».
+daemon_stop_all() {
+    _pids=$(daemon_pids)
+    if [ -n "$_pids" ]; then
+        for _p in $_pids; do kill "$_p" 2>/dev/null || true; done
+        _tries=0
+        while [ "$_tries" -lt 50 ]; do
+            _alive=
+            for _p in $_pids; do [ -d "/proc/$_p" ] && _alive="$_alive $_p"; done
+            [ -z "$_alive" ] && break
+            sleep 0.2 2>/dev/null || sleep 1
+            _tries=$((_tries + 1))
+        done
+        for _p in $_pids; do [ -d "/proc/$_p" ] && kill -9 "$_p" 2>/dev/null || true; done
+    fi
+    rm -f /dev/evodeck/modem.pid 2>/dev/null || true
 }
 
 write_disabled_state() {
@@ -100,26 +104,8 @@ if [ "$CMD" != "off" ] && { [ "$ORIG" = "on" ] || [ "$ORIG" = "restart" ]; }; th
     rm -f "$RUN/modem.guard" 2>/dev/null
 fi
 
-wait_daemon_gone() {
-    tries=0
-    while [ "$tries" -lt 50 ]; do
-        P=$(daemon_pid 2>/dev/null)
-        [ -z "${P:-}" ] && return 0
-        sleep 0.2 2>/dev/null || sleep 1
-        tries=$((tries + 1))
-    done
-    P=$(daemon_pid 2>/dev/null)
-    [ -n "${P:-}" ] && kill -9 "$P" 2>/dev/null
-    sleep 0.3 2>/dev/null || sleep 1
-    return 0
-}
-
 if [ "$CMD" = "off" ]; then
-    P=$(daemon_pid_scan 2>/dev/null)
-    if [ -n "${P:-}" ]; then
-        kill "$P" 2>/dev/null
-        wait_daemon_gone
-    fi
+    daemon_stop_all
     if [ -f "$DAEMON" ]; then
         sh "$DAEMON" stop >/dev/null 2>&1
     fi
@@ -131,11 +117,7 @@ if [ "$CMD" = "off" ]; then
 fi
 
 if [ "$CMD" = "restart" ]; then
-    P=$(daemon_pid_scan 2>/dev/null)
-    if [ -n "${P:-}" ]; then
-        kill "$P" 2>/dev/null
-        wait_daemon_gone
-    fi
+    daemon_stop_all
     if [ -f "$DAEMON" ]; then
         sh "$DAEMON" stop >/dev/null 2>&1
     fi
@@ -155,7 +137,20 @@ if [ -f "$DIR/evo-bardim-apply.sh" ]; then
     ( setsid sh "$DIR/evo-bardim-apply.sh" on </dev/null >/dev/null 2>&1 & ) >/dev/null 2>&1 || evo_log "bardim hook not ready"
 fi
 
-P=$(daemon_pid 2>/dev/null)
+PIDS=$(daemon_pids)
+COUNT=0
+P=
+for _p in $PIDS; do
+    COUNT=$((COUNT + 1))
+    [ -z "$P" ] && P=$_p
+done
+if [ "$COUNT" -gt 1 ]; then
+    evo_log "duplicate daemons:$PIDS; restart"
+    daemon_stop_all
+    P=
+elif [ "$COUNT" -eq 1 ]; then
+    printf '%s\n' "$P" > /dev/evodeck/modem.pid 2>/dev/null || true
+fi
 if [ -z "${P:-}" ]; then
     if [ -f "$DAEMON" ]; then
         if evo_log_enabled; then

@@ -1459,8 +1459,18 @@ em_try_bring() {
 em_daemon() {
     stop_flag=0
     mkdir -p /dev/evodeck 2>/dev/null
+    _dlock=/dev/evodeck/modem.daemon.lock
+    if ! mkdir "$_dlock" 2>/dev/null; then
+        _owner=$(cat "$_dlock/pid" 2>/dev/null || true)
+        if [ -n "$_owner" ] && kill -0 "$_owner" 2>/dev/null; then
+            exit 0
+        fi
+        rm -rf "$_dlock" 2>/dev/null || true
+        mkdir "$_dlock" 2>/dev/null || exit 0
+    fi
+    printf '%s\n' "$$" > "$_dlock/pid" 2>/dev/null || true
     printf '%s\n' "$$" > /dev/evodeck/modem.pid 2>/dev/null || true
-    trap 'rm -f /dev/evodeck/modem.pid 2>/dev/null' 0
+    trap 'rm -f /dev/evodeck/modem.pid 2>/dev/null; rm -rf /dev/evodeck/modem.daemon.lock 2>/dev/null' 0
     trap 'stop_flag=1' TERM INT HUP
     note "демон запущен"
     cfg_load
