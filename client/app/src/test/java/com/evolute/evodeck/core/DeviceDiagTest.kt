@@ -32,12 +32,14 @@ class DeviceDiagTest {
                 "device-keys-$stamp.txt", "device-hvac-$stamp.txt",
                 "device-crash-$stamp.txt", "device-logcat-$stamp.txt",
                 "device-tombstone-$stamp.txt", "device-input-$stamp.txt", "device-compat-$stamp.txt", "device-adas-$stamp.txt",
+                "modem-diag-$stamp.txt",
                 "device-speech-$stamp.txt", "device-speech-src-$stamp.txt"
             ),
             extras.map { it.name }
         )
         assertTrue(extras.all { it.deadlineMs in 1_000..30_000 && it.cmd.isNotBlank() })
 
+        assertTrue(extras.first { it.name.startsWith("modem-diag-") }.cmd.contains("evo-modem.sh diag"))
         val all = extras.joinToString("\n") { it.cmd }
         listOf(
             "f_avas_mute", "status-avas_mute", "setting_sound_avas_mode|android.car.ADAPTER/avas_mode", "evo-avas-apply.sh check",

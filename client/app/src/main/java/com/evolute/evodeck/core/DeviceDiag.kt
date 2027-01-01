@@ -99,6 +99,7 @@ object DeviceDiag {
         // Список свойств и имена для хуков собирает само приложение: compat-*.txt (CompatRuntime).
         Extra("device-compat-$stamp.txt", compatCmd(), 20_000L, com.evolute.evodeck.core.compat.CompatRuntime::diagNote, head = StageFiles::explain),
         Extra("device-adas-$stamp.txt", adasCmd(), 20_000L, com.evolute.evodeck.core.adas.AdasPps::explain),
+        Extra("modem-diag-$stamp.txt", com.evolute.evodeck.core.modem.ModemDiag.CMD, 12_000L),
         // Последними: самые долгие.
         Extra("device-speech-$stamp.txt", speechCmd(), 28_000L),
         Extra("device-speech-src-$stamp.txt", speechSourceCmd(), 28_000L)

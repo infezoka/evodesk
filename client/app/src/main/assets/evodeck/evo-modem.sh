@@ -9,6 +9,10 @@ APP_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 TAG=evo-modem
 LOG_PATH=$LOGS/modem.log
+AT_TRACE_PATH=$LOGS/modem-at.log
+USB_DIAG_PATH=$LOGS/modem-usb.log
+MS_DIAG_PATH=$LOGS/modem-modeswitch.log
+PPP_FAIL_PATH=$LOGS/modem-ppp-fail.log
 STATE_PATH=/data/local/tmp/evodeck/modem.state
 PRIV_DIR=$HOLDS/evomod
 mkdir -p "$PRIV_DIR" 2>/dev/null; chmod 700 "$PRIV_DIR" 2>/dev/null || true
@@ -97,9 +101,300 @@ note() {
     evo_log_enabled || return 0
     [ -d "$LOGS" ] || return 0
     if [ -f "$LOG_PATH" ] && [ "$(wc -c < "$LOG_PATH" 2>/dev/null || echo 0)" -gt 65536 ]; then
-        : > "$LOG_PATH" 2>/dev/null || true
+        # copytruncate: stdout/stderr демона держат fd на этом же inode.
+        _nt_locked=0
+        if command -v flock >/dev/null 2>&1 && { exec 6>>"$LOG_PATH.lock"; } 2>/dev/null; then
+            if flock -n 6 6>&6; then _nt_locked=1; else { exec 6>&-; } 2>/dev/null || true; fi
+        fi
+        # Без flock ротацию не делаем: лучше пусть растёт, чем потерять строку при гонке.
+        # Размер перепроверяем под локом: второй писатель мог уже ротировать файл.
+        if [ "$_nt_locked" = "1" ]; then
+            if [ -f "$LOG_PATH" ] && [ "$(wc -c < "$LOG_PATH" 2>/dev/null || echo 0)" -gt 65536 ]; then
+                if tail -c 65536 "$LOG_PATH" > "$LOG_PATH.1.tmp.$$" 2>/dev/null &&
+                    mv -f "$LOG_PATH.1.tmp.$$" "$LOG_PATH.1" 2>/dev/null; then
+                    : > "$LOG_PATH" 2>/dev/null || true
+                    chmod 600 "$LOG_PATH.1" 2>/dev/null || true
+                else
+                    rm -f "$LOG_PATH.1.tmp.$$" 2>/dev/null || true
+                fi
+            fi
+            { exec 6>&-; } 2>/dev/null || true
+        fi
     fi
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo 0)" "$*" >> "$LOG_PATH" 2>/dev/null || true
+    chmod 600 "$LOG_PATH" 2>/dev/null || true
+}
+
+
+# --- диагностика для удалённого разбора (не влияет на логику модема) ---------------------
+
+diag_append() {
+    evo_log_enabled || return 1
+    _dg_file=$1
+    shift
+    [ -n "${_dg_file:-}" ] || return 1
+    [ -d "$LOGS" ] || mkdir -p "$LOGS" 2>/dev/null || true
+    _dg_locked=0
+    if command -v flock >/dev/null 2>&1; then
+        { exec 6>>"$_dg_file.lock"; } 2>/dev/null || return 1
+        if flock -n 6 6>&6; then
+            _dg_locked=1
+        else
+            { exec 6>&-; } 2>/dev/null || true
+            return 1
+        fi
+    else
+        _dg_dir="${_dg_file}.lock.d"
+        _dg_try=0
+        while ! mkdir "$_dg_dir" 2>/dev/null; do
+            _dg_owner=$(cat "$_dg_dir/pid" 2>/dev/null || true)
+            if [ -n "$_dg_owner" ] && ! kill -0 "$_dg_owner" 2>/dev/null; then
+                rm -rf "$_dg_dir" 2>/dev/null || true
+                continue
+            fi
+            _dg_mtime=$(stat -c %Y "$_dg_dir" 2>/dev/null || echo 0)
+            _dg_now=$(date +%s 2>/dev/null || echo 0)
+            case "$_dg_mtime" in ''|*[!0-9]*) _dg_mtime=0 ;; esac
+            case "$_dg_now" in ''|*[!0-9]*) _dg_now=0 ;; esac
+            if [ "$_dg_mtime" -gt 0 ] && [ "$_dg_now" -gt 0 ] && [ "$((_dg_now - _dg_mtime))" -ge 10 ]; then
+                rm -rf "$_dg_dir" 2>/dev/null || true
+                continue
+            fi
+            _dg_try=$((_dg_try + 1))
+            [ "$_dg_try" -ge 5 ] && return 1
+            sleep 0.05 2>/dev/null || sleep 1
+        done
+        printf '%s\n' "$$" > "$_dg_dir/pid" 2>/dev/null || true
+        _dg_locked=2
+    fi
+    {
+        printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo 0)" "$*"
+    } >> "$_dg_file" 2>/dev/null || {
+        [ "$_dg_locked" = "1" ] && { exec 6>&-; } 2>/dev/null || true
+        [ "$_dg_locked" = "2" ] && rm -rf "${_dg_file}.lock.d" 2>/dev/null || true
+        return 1
+    }
+    chmod 600 "$_dg_file" 2>/dev/null || true
+    _dg_size=$(wc -c < "$_dg_file" 2>/dev/null || echo 0)
+    if [ "${_dg_size:-0}" -gt 262144 ]; then
+        tail -c 131072 "$_dg_file" 2>/dev/null | sed '1d' > "$_dg_file.tmp.$$" 2>/dev/null &&
+            mv -f "$_dg_file.tmp.$$" "$_dg_file" 2>/dev/null ||
+            rm -f "$_dg_file.tmp.$$" 2>/dev/null
+        chmod 600 "$_dg_file" 2>/dev/null || true
+    fi
+    [ "$_dg_locked" = "1" ] && { exec 6>&-; } 2>/dev/null || true
+    [ "$_dg_locked" = "2" ] && rm -rf "${_dg_file}.lock.d" 2>/dev/null || true
+    return 0
+}
+
+diag_clean() {
+    tr -d '\r' | awk '
+        {
+            line = $0
+            low = tolower(line)
+            if (match(low, /(^|[^a-z0-9_])(user|username|pass|password|passwd|ppp_user|ppp_username|ppp_pass|ppp_passwd|login|secret)([ \t]*[=:][ \t]*|[ \t]+)/)) {
+                print substr(line, 1, RSTART + RLENGTH - 1) "***"
+            } else {
+                print line
+            }
+        }' 2>/dev/null || true
+}
+
+diag_at_resp_filter() {
+    tr -d '\r' | awk '
+        /^(OK|ERROR)([ \t]|$)/ || /^\+(CPIN|CREG|CGREG|CEREG|CSQ|COPS|CGNAPN|CGDCONT|CGCONTRDP):/ {
+            print substr($0, 1, 240)
+        }' | awk 'NR <= 40'
+}
+
+diag_ident_filter() {
+    tr -d '\r' | awk '
+        { line = $0; up = toupper(line) }
+        skip {
+            if (up ~ /^(OK|ERROR)([ \t]|$)|^(MANUFACTURER|MODEL|REVISION|HARDWARE|SOFTWARE)[ \t]*:/) {
+                skip = 0
+            } else {
+                next
+            }
+        }
+        up ~ /^(\+CMT:|\+CMTI:|\+CLIP:|\+CUSD:|\+CIEV:|RING|CRING|RDY|NO CARRIER|CONNECT)/ {
+            if (up ~ /^\+CMT:/) skip = 1
+            next
+        }
+        up ~ /(IMEI|IMEISV|IMSI|ICCID|MSISDN|MEID|SERIAL|MAC)/ { next }
+        {
+            gsub(/([0-9A-Fa-f][0-9A-Fa-f]:){5}[0-9A-Fa-f][0-9A-Fa-f]/, "***", line)
+            gsub(/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]+/, "***", line)
+            print substr(line, 1, 240)
+        }' 2>/dev/null | diag_clean
+}
+
+diag_dmesg_usb_filter() {
+    tr -d '\r' | awk '
+        {
+            line = $0; up = toupper(line)
+            if (up ~ /(SERIALNUMBER|ISERIAL|SERIAL NUMBER|SERIAL=|SERIAL:|IMEI|IMSI|ICCID)/) next
+            gsub(/([0-9A-Fa-f][0-9A-Fa-f]:){5}[0-9A-Fa-f][0-9A-Fa-f]/, "***", line)
+            print line
+        }' 2>/dev/null | diag_clean
+}
+
+em_diag_at_safe() {
+    case "${1:-}" in
+        AT|'AT+CPIN?'|'AT+CREG?'|'AT+CGREG?'|'AT+CEREG?'|'AT+CSQ'|'AT+COPS?'|'AT+CGNAPN'|'AT+CGDCONT?'|'AT+CGCONTRDP=1'|'AT+CFUN=1,1'|'AT+CFUN=1')
+            return 0 ;;
+    esac
+    return 1
+}
+
+em_diag_find_node() {
+    _fn_vid=$(printf '%s' "${1:-}" | tr 'A-F' 'a-f')
+    _fn_pid=$(printf '%s' "${2:-}" | tr 'A-F' 'a-f')
+    [ -n "$_fn_vid" ] && [ -n "$_fn_pid" ] || return 1
+    for _fn_d in /sys/bus/usb/devices/*; do
+        [ -r "$_fn_d/idVendor" ] || continue
+        _fn_v=$(tr -d '\r\n' < "$_fn_d/idVendor" 2>/dev/null | tr 'A-F' 'a-f')
+        _fn_p=$(tr -d '\r\n' < "$_fn_d/idProduct" 2>/dev/null | tr 'A-F' 'a-f')
+        if [ "$_fn_v" = "$_fn_vid" ] && [ "$_fn_p" = "$_fn_pid" ]; then
+            printf '%s' "$_fn_d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+em_diag_at_ident() {
+    _id_state_at=
+    _id_vid=
+    _id_pid=
+    if [ -r "$STATE_PATH" ]; then
+        _id_state_at=$(sed -n 's/^at_port=//p' "$STATE_PATH" 2>/dev/null | head -1 | tr -d '\r')
+        _id_vid=$(sed -n 's/^vid=//p' "$STATE_PATH" 2>/dev/null | head -1 | tr -d '\r')
+        _id_pid=$(sed -n 's/^pid=//p' "$STATE_PATH" 2>/dev/null | head -1 | tr -d '\r')
+    fi
+    # Без привязки к текущему USB-устройству не трогаем чужие tty.
+    _id_node=$(em_diag_find_node "$_id_vid" "$_id_pid" 2>/dev/null || true)
+    [ -n "$_id_node" ] || return 0
+    USB_NODE=$_id_node
+    _id_pif=
+    if [ -n "$_id_vid" ] && [ -n "$_id_pid" ]; then
+        em_profile_lookup "$_id_vid" "$_id_pid" || true
+        _id_pif=$PROFILE_AT_IF
+    fi
+    _id_ports="$_id_state_at"
+    if [ -n "$_id_pif" ]; then
+        _id_p=$(em_tty_by_if "$_id_pif" 2>/dev/null || true)
+        [ -n "$_id_p" ] && _id_ports="$_id_ports $_id_p"
+    fi
+    _id_ports="$_id_ports /dev/ttyUSB0 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB4 /dev/ttyUSB5 /dev/ttyACM0 /dev/ttyACM1"
+    _id_locked=0
+    _id_dir_locked=0
+    if command -v flock >/dev/null 2>&1; then
+        { exec 8>>"$LOCK_PATH"; } 2>/dev/null || return 0
+        if ! flock -n 8 8>&8; then
+            { exec 8>&-; } 2>/dev/null || true
+            return 0
+        fi
+        _id_locked=1
+    else
+        _id_ldir="${LOCK_PATH}.d"
+        if ! mkdir "$_id_ldir" 2>/dev/null; then
+            _id_owner=$(cat "$_id_ldir/pid" 2>/dev/null || true)
+            if [ -n "$_id_owner" ] && ! kill -0 "$_id_owner" 2>/dev/null; then
+                _id_stale="${_id_ldir}.stale.$$"
+                if mv "$_id_ldir" "$_id_stale" 2>/dev/null; then rm -rf "$_id_stale" 2>/dev/null || true; fi
+            elif [ -z "$_id_owner" ]; then
+                _id_mtime=$(stat -c %Y "$_id_ldir" 2>/dev/null || echo 0)
+                _id_now=$(date +%s 2>/dev/null || echo 0)
+                case "$_id_mtime" in ''|*[!0-9]*) _id_mtime=0 ;; esac
+                case "$_id_now" in ''|*[!0-9]*) _id_now=0 ;; esac
+                if [ "$_id_mtime" -gt 0 ] && [ "$_id_now" -gt 0 ] && [ "$((_id_now - _id_mtime))" -ge 10 ]; then
+                    _id_stale="${_id_ldir}.stale.$$"
+                    if mv "$_id_ldir" "$_id_stale" 2>/dev/null; then rm -rf "$_id_stale" 2>/dev/null || true; fi
+                fi
+            fi
+            if ! mkdir "$_id_ldir" 2>/dev/null; then
+                return 0
+            fi
+        fi
+        printf '%s\n' "$$" > "$_id_ldir/pid" 2>/dev/null || true
+        _id_dir_locked=1
+    fi
+    _id_port=
+    _id_seen=" "
+    _id_try=0
+    _id_out=
+    for _id_cand in $_id_ports; do
+        case "$_id_seen" in *" $_id_cand "*) continue ;; esac
+        _id_seen="$_id_seen$_id_cand "
+        case "$_id_cand" in /dev/ttyUSB[0-9]*|/dev/ttyACM[0-9]*) ;; *) continue ;; esac
+        [ -c "$_id_cand" ] || continue
+        em_port_busy "$_id_cand" && continue
+        em_dev_belongs_usb "$_id_cand" || continue
+        _id_cif=$(em_tty_ifnum "$_id_cand" 2>/dev/null || true)
+        em_profile_if_ignored "$_id_cif" && continue
+        _id_try=$((_id_try + 1))
+        [ "$_id_try" -gt 2 ] && break
+        _id_out=$(em_at_run "$_id_cand" 1 'ATI' 'AT+CGMI' 'AT+CGMM' 'AT+CGMR' 2>/dev/null || true)
+        case "$_id_out" in
+            *OK*|*Manufacturer*|*Model*|*Revision*|*Quectel*|*HUAWEI*|*ZTE*) _id_port=$_id_cand; break ;;
+        esac
+    done
+    if [ "$_id_locked" = "1" ]; then { exec 8>&-; } 2>/dev/null || true; fi
+    if [ "$_id_dir_locked" = "1" ]; then
+        rm -f "${LOCK_PATH}.d/pid" 2>/dev/null || true
+        rmdir "${LOCK_PATH}.d" 2>/dev/null || true
+    fi
+    [ -n "$_id_port" ] || return 0
+    printf 'port=%s\n' "$_id_port"
+    printf '%s' "$_id_out" | diag_ident_filter | diag_clean
+}
+
+em_diag_usb_snapshot() {
+    printf '=== USB snapshot %s ===\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo 0)"
+    for _dv_d in /sys/bus/usb/devices/*; do
+        [ -r "$_dv_d/idVendor" ] || continue
+        _dv_vid=$(cat "$_dv_d/idVendor" 2>/dev/null | tr -d '\r\n')
+        _dv_pid=$(cat "$_dv_d/idProduct" 2>/dev/null | tr -d '\r\n')
+        _dv_serial=$(cat "$_dv_d/serial" 2>/dev/null | tr -d '\r\n')
+        _dv_has=0
+        _dv_len=0
+        if [ -n "$_dv_serial" ]; then _dv_has=1; _dv_len=${#_dv_serial}; fi
+        _dv_prod=$(cat "$_dv_d/product" 2>/dev/null | tr -d '\r\n')
+        _dv_man=$(cat "$_dv_d/manufacturer" 2>/dev/null | tr -d '\r\n')
+        printf 'device=%s vid=%s pid=%s bcd=%s class=%s product=[%s] manufacturer=[%s] serial_present=%s serial_len=%s\n' \
+            "${_dv_d##*/}" "$_dv_vid" "$_dv_pid" \
+            "$(cat "$_dv_d/bcdDevice" 2>/dev/null | tr -d '\r\n')" \
+            "$(cat "$_dv_d/bDeviceClass" 2>/dev/null | tr -d '\r\n')" \
+            "$_dv_prod" "$_dv_man" "$_dv_has" "$_dv_len"
+        for _dv_i in "$_dv_d":*; do
+            [ -r "$_dv_i/bInterfaceNumber" ] || continue
+            _dv_drv=-
+            if [ -e "$_dv_i/driver" ]; then
+                _dv_drv=$(readlink "$_dv_i/driver" 2>/dev/null | sed 's#.*/##')
+            fi
+            printf '  iface=%s class=%s sub=%s proto=%s driver=%s\n' \
+                "$(cat "$_dv_i/bInterfaceNumber" 2>/dev/null | tr -d '\r\n')" \
+                "$(cat "$_dv_i/bInterfaceClass" 2>/dev/null | tr -d '\r\n')" \
+                "$(cat "$_dv_i/bInterfaceSubClass" 2>/dev/null | tr -d '\r\n')" \
+                "$(cat "$_dv_i/bInterfaceProtocol" 2>/dev/null | tr -d '\r\n')" "$_dv_drv"
+        done
+    done
+    printf '%s\n' '--- tty map ---'
+    for _dv_t in /sys/class/tty/ttyUSB* /sys/class/tty/ttyACM* /sys/class/tty/cdc-wdm* /sys/class/tty/ttyHS*; do
+        [ -e "$_dv_t" ] || continue
+        _dv_n=${_dv_t##*/}
+        _dv_real=$(readlink -f "/sys/class/tty/$_dv_n/device" 2>/dev/null)
+        _dv_if=$(cat "/sys/class/tty/$_dv_n/device/bInterfaceNumber" 2>/dev/null || cat "/sys/class/tty/$_dv_n/device/../bInterfaceNumber" 2>/dev/null)
+        printf 'tty=%s if=%s dev=%s\n' "$_dv_n" "$(printf '%s' "$_dv_if" | tr -d '\r\n')" "$_dv_real"
+    done
+    for _dv_w in /sys/class/usbmisc/cdc-wdm*; do
+        [ -e "$_dv_w" ] || continue
+        _dv_n=${_dv_w##*/}
+        _dv_real=$(readlink -f "$_dv_w/device" 2>/dev/null)
+        _dv_if=$(cat "$_dv_w/device/bInterfaceNumber" 2>/dev/null || cat "$_dv_w/device/../bInterfaceNumber" 2>/dev/null)
+        printf 'tty=%s if=%s dev=%s\n' "$_dv_n" "$(printf '%s' "$_dv_if" | tr -d '\r\n')" "$_dv_real"
+    done
 }
 
 cfg_load() {
@@ -293,8 +588,18 @@ em_at_run() {
         exec 9<>"$port" 2>/dev/null || exit 1
         drain=0
         while [ "$drain" -lt 20 ] && IFS= read -r -t 1 stale <&9 2>/dev/null; do drain=$((drain + 1)); done
+        _at_log_all=0
+        [ -f "$RUN/script-log.on" ] && _at_log_all=1
+        _at_log_cmds=
         printf 'ATE0\r' >&9 2>/dev/null || true
         for cmd in "$@"; do
+            if [ "$_at_log_all" = "1" ]; then
+                if em_diag_at_safe "$cmd"; then
+                    _at_log_cmds="$_at_log_cmds; $cmd"
+                else
+                    _at_log_all=0
+                fi
+            fi
             printf '%s\r' "$cmd" >&9 2>/dev/null || exit 1
         done
         collected=
@@ -305,6 +610,10 @@ em_at_run() {
             rows=$((rows + 1))
         done
         exec 9>&- 2>/dev/null || true
+        if [ "$_at_log_all" = "1" ] && [ -n "$_at_log_cmds" ]; then
+            _at_resp=$(printf '%s' "$collected" | diag_at_resp_filter | diag_clean)
+            diag_append "$AT_TRACE_PATH" "port=$port req=${_at_log_cmds#; } resp=$_at_resp"
+        fi
         printf '%s' "$collected" | tr -d '\r'
     )
 }
@@ -673,6 +982,21 @@ em_compute_modem_key() {
     MODEM_MODEL=${USB_MODEL:-}
 }
 
+em_diag_usb_maybe() {
+    evo_log_enabled || return 0
+    _um_key=${MODEM_KEY:-}
+    [ -n "$_um_key" ] || return 0
+    _um_file=$PRIV_DIR/modem.usbsnap-key
+    _um_last=$(cat "$_um_file" 2>/dev/null | tr -d '\r\n')
+    [ "$_um_last" = "$_um_key" ] && return 0
+    _um_snap=$(em_diag_usb_snapshot 2>/dev/null || true)
+    [ -n "$_um_snap" ] || return 0
+    if diag_append "$USB_DIAG_PATH" "$_um_snap"; then
+        printf '%s\n' "$_um_key" > "$_um_file" 2>/dev/null || true
+        chmod 600 "$_um_file" 2>/dev/null || true
+    fi
+}
+
 em_scan_usb() {
     _usb_only=${1:-}
     USB_NODE=
@@ -732,14 +1056,18 @@ em_scan_usb() {
             em_compute_modem_key
             if [ -z "${LAST_MODEM_KEY:-}" ]; then
                 LAST_MODEM_KEY=$MODEM_KEY
+                em_diag_usb_maybe
             elif [ "$MODEM_KEY" != "$LAST_MODEM_KEY" ]; then
                 LAST_MODEM_KEY=$MODEM_KEY
                 DIAL_RESET_DONE=0
+                em_diag_usb_maybe
             fi
             USB_MASS=$mass
             return 0
         fi
     done
+    LAST_MODEM_KEY=
+    rm -f "$PRIV_DIR/modem.usbsnap-key" 2>/dev/null || true
     em_profile_reset
     return 1
 }
@@ -1104,32 +1432,43 @@ em_switch_target_ready() {
 }
 
 em_switch_mode() {
+    _sw_key=$(printf '%s:%s' "${USB_VENDOR:-}" "${USB_PRODUCT:-}" | tr 'A-F' 'a-f')
     tool=
     for path in "$BIN/evo-modeswitch" "$BIN/huawei-modeswitch" "$BASE/bin/huawei-modeswitch"; do
         [ -x "$path" ] && { tool=$path; break; }
     done
     [ -n "$tool" ] || tool=$(command -v usb_modeswitch 2>/dev/null || true)
-    [ -n "$tool" ] || { [ "${transient_fails:-0}" = "0" ] && note "modeswitch: инструмент не найден"; return 1; }
+    [ -n "$tool" ] || {
+        diag_append "$MS_DIAG_PATH" "key=$_sw_key reason=no-tool"
+        [ "${transient_fails:-0}" = "0" ] && note "modeswitch: инструмент не найден"
+        return 1
+    }
     _sw_node=${USB_NODE:-}
     _sw_vid=${USB_VENDOR:-}
     _sw_pid=${USB_PRODUCT:-}
     em_modeswitch_data_dir || true
-    key=$(printf '%s:%s' "${USB_VENDOR:-}" "${USB_PRODUCT:-}" | tr 'A-F' 'a-f')
+    key=$_sw_key
     cfg="$MODESWITCH_DIR/$key"
     if [ ! -r "$cfg" ]; then
         case "$key" in
             12d1:*) : ;;
-            *) [ "${transient_fails:-0}" = "0" ] && note "modeswitch: нет конфигурации для $key"; return 1 ;;
+            *)
+                diag_append "$MS_DIAG_PATH" "key=$key reason=no-config"
+                [ "${transient_fails:-0}" = "0" ] && note "modeswitch: нет конфигурации для $key"
+                return 1 ;;
         esac
     fi
     [ "${transient_fails:-0}" = "0" ] && note "переключение режима: $tool ($key)"
+    _sw_cfg_used=-
     if [ -r "$cfg" ]; then
-        em_se_run "$tool" -v "$USB_VENDOR" -p "$USB_PRODUCT" -c "$cfg" >/dev/null 2>&1
+        _sw_cfg_used=$key
+        _sw_out=$(em_se_run "$tool" -v "$USB_VENDOR" -p "$USB_PRODUCT" -c "$cfg" 2>&1)
         rc=$?
     else
-        em_se_run "$tool" -v "$USB_VENDOR" -p "$USB_PRODUCT" -K >/dev/null 2>&1
+        _sw_out=$(em_se_run "$tool" -v "$USB_VENDOR" -p "$USB_PRODUCT" -K 2>&1)
         rc=$?
     fi
+    diag_append "$MS_DIAG_PATH" "key=$key tool=${tool##*/} cfg=$_sw_cfg_used rc=$rc out=$(printf '%s' "${_sw_out:-}" | diag_clean | tr '\n' '|' | cut -c1-800)"
     if [ "$rc" != "0" ] && [ "${transient_fails:-0}" = "0" ]; then note "modeswitch вернул код $rc"; fi
     ticks=0
     while [ "$ticks" -lt 20 ]; do
@@ -2155,6 +2494,10 @@ em_up_ppp() {
     if ! em_ppp_await_ip; then
         em_stop_pppd
         rm -f "$PPP_OPTS" 2>/dev/null || true
+        if [ -r "$PPP_TRACE" ]; then
+            _pf_tail=$(tail -n 80 "$PPP_TRACE" 2>/dev/null | diag_clean | cut -c1-300 | tr '\n' '|')
+            diag_append "$PPP_FAIL_PATH" "vid=${USB_VENDOR:-} pid=${USB_PRODUCT:-} model=${MODEM_MODEL:-} at_port=$AT_PORT apn_mode=${CFG_APN_MODE:-} kind=${CFG_KIND:-} trace=$_pf_tail"
+        fi
         if [ "${DIAL_RESET_DONE:-0}" = "0" ] && em_profile_has_quirk soft-reset-on-dial-fail &&
             grep -q 'status = 0x16' "$PPP_TRACE" 2>/dev/null; then
             # E1550 после обрыва/неудачных дозвонов отвечает NO CARRIER на ATD до
@@ -2716,6 +3059,8 @@ em_daemon() {
             fi
             if [ "$iface_gone" = "1" ]; then
                 note "интерфейс пропал: $ST_IFACE"
+                LAST_MODEM_KEY=
+                rm -f "$PRIV_DIR/modem.usbsnap-key" 2>/dev/null || true
                 em_net_down
                 state_clear
                 fails=0
@@ -2729,6 +3074,8 @@ em_daemon() {
                     fails=$((fails + 1))
                     if [ "$fails" -ge 4 ]; then
                         note "связь потеряна на $ST_IFACE"
+                        LAST_MODEM_KEY=
+                        rm -f "$PRIV_DIR/modem.usbsnap-key" 2>/dev/null || true
                         em_net_down
                         state_clear
                         fails=0
@@ -2882,6 +3229,9 @@ em_stop_cli() {
     note "остановлено вручную"
 }
 
+# Только объявления функций (для shell-тестов): не запускать CLI.
+[ "${EVOMOD_SOURCE_ONLY:-0}" = "1" ] && return 0 2>/dev/null || true
+
 CMD=${1:-status}
 case "$CMD" in
     daemon)
@@ -2924,6 +3274,52 @@ case "$CMD" in
         state_store
         echo "MODEM_UP_FAIL stage=$ST_STAGE error=$ST_BAD" >&2
         exit 1 ;;
+    diag)
+        echo "=== EvoDeck modem diagnostics ==="
+        echo "time=$(date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null || echo 0)"
+        echo "version=evo-modem-script"
+        echo "=== state ==="
+        [ -r "$STATE_PATH" ] && sed 's/^modem_key=.*/modem_key=***/' "$STATE_PATH" 2>/dev/null || true
+        echo "=== config ==="
+        if [ -r "$CONF_PATH" ]; then diag_clean < "$CONF_PATH" 2>/dev/null || true; fi
+        echo "=== profiles ==="
+        for _dg_p in "$PROFILE_DIR"/*.conf; do
+            [ -r "$_dg_p" ] || continue
+            _dg_name=${_dg_p##*/}
+            case "$_dg_name" in
+                *_*_*.conf) _dg_name=$(printf '%s' "$_dg_name" | sed 's/^\([0-9a-fA-F]*_[0-9a-fA-F]*\)_.*\.conf$/\1_***.conf/') ;;
+            esac
+            echo "-- $_dg_name"
+            diag_clean < "$_dg_p" 2>/dev/null || true
+        done
+        echo "=== modem.log ==="
+        tail -c 65536 "$LOG_PATH" 2>/dev/null | diag_clean || true
+        if [ -r "$LOG_PATH.1" ]; then
+            echo "=== modem.log.1 ==="
+            tail -c 32768 "$LOG_PATH.1" 2>/dev/null | diag_clean || true
+        fi
+        echo "=== modem-apply.log ==="
+        tail -c 32768 "$LOGS/modem-apply.log" 2>/dev/null | diag_clean || true
+        echo "=== modem-at.log ==="
+        tail -c 65536 "$AT_TRACE_PATH" 2>/dev/null | diag_clean || true
+        echo "=== modem-usb.log ==="
+        tail -c 32768 "$USB_DIAG_PATH" 2>/dev/null | diag_clean || true
+        echo "=== modem-modeswitch.log ==="
+        tail -c 32768 "$MS_DIAG_PATH" 2>/dev/null | diag_clean || true
+        echo "=== modem-ppp.log ==="
+        tail -c 65536 "$PPP_TRACE" 2>/dev/null | diag_clean || true
+        echo "=== modem-ppp-fail.log ==="
+        tail -c 32768 "$PPP_FAIL_PATH" 2>/dev/null | diag_clean || true
+        echo "=== usb snapshot (live) ==="
+        em_diag_usb_snapshot 2>/dev/null || true
+        echo "=== AT ident (live, safe) ==="
+        em_diag_at_ident 2>/dev/null || true
+        echo "=== modules ==="
+        grep -E 'usb|option|cdc|ppp|qmi|mbim|rndis|usbnet' /proc/modules 2>/dev/null | head -n 40 || true
+        echo "=== dmesg usb ==="
+        dmesg 2>/dev/null | grep -iE 'usb|tty|option|cdc|ppp|modeswitch' | diag_dmesg_usb_filter | tail -n 80 || true
+        echo "=== end ==="
+        exit 0 ;;
     _key)
         USB_VENDOR=${2:-}
         USB_PRODUCT=${3:-}
@@ -2994,7 +3390,7 @@ case "$CMD" in
             em_ussd_send "$codehex" || { echo "MODEM_ERR ussd-failed"; exit 1; }
         fi ;;
     *)
-        echo "usage: $0 daemon|stop|up|restart|status|profile|sms-list|sms-send|ussd" >&2
+        echo "usage: $0 daemon|stop|up|restart|status|profile|diag|sms-list|sms-send|ussd" >&2
         exit 2 ;;
 esac
 exit 0

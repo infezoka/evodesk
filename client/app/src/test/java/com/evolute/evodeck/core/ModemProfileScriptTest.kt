@@ -119,6 +119,137 @@ class ModemProfileScriptTest {
     }
 
     @Test
+    fun diagCollectsStateLogsAndMasksCredentials() {
+        val base = File(tmp.root, "base")
+        val logs = File(base, "logs").apply { mkdirs() }
+        val prof = File(base, "priv/modem-profiles").apply { mkdirs() }
+        File(base, "modem.state").writeText("enabled=1\nstage=connected\nmodem_key=12d1_1001_abcdef12\nat_port=\n")
+        File(logs, "modem.log").writeText("2027-01-01 00:00:00 подключено ppp0 user \"foo bar\" password \"my secret\"\n")
+        File(logs, "modem-apply.log").writeText("apply ppp_passwd=topsecret\npass_len=7\n")
+        File(logs, "modem-at.log").writeText("port=/dev/ttyUSB2 req=AT+CSQ resp=+CSQ: 20,0\n")
+        File(prof, "12d1_1001_abcdef12.conf").writeText("apn_mode=manual\napn=example.apn\nuser=user\npass=secret\ntype=ppp\n")
+        val r = cmd("diag")
+        assertEquals(r.out, 0, r.code)
+        assertTrue(r.out, r.out.contains("=== EvoDeck modem diagnostics ==="))
+        assertTrue(r.out, r.out.contains("stage=connected"))
+        assertTrue(r.out, r.out.contains("modem_key=***"))
+        assertTrue(r.out, r.out.contains("-- 12d1_1001_***.conf"))
+        assertTrue(r.out, r.out.contains("user=***"))
+        assertTrue(r.out, r.out.contains("pass=***"))
+        assertTrue("обычные поля профиля не прячем", r.out.contains("apn=example.apn"))
+        assertFalse(r.out, r.out.contains("pass=secret"))
+        assertFalse(r.out, r.out.contains("foo bar"))
+        assertFalse(r.out, r.out.contains("my secret"))
+        assertFalse(r.out, r.out.contains("topsecret"))
+        assertFalse(r.out, r.out.contains("12d1_1001_abcdef12.conf"))
+        assertTrue("pass_len не принимаем за пароль", r.out.contains("pass_len=7"))
+        assertTrue(r.out, r.out.contains("=== end ==="))
+    }
+
+    @Test
+    fun diagAppendRequiresScriptLogAndCleanMasksQuotedSecrets() {
+        val script = script()
+        val logs = File(tmp.root, "base/logs").apply { mkdirs() }
+        val run = File(tmp.root, "base/run").apply { mkdirs() }
+        val out = File(logs, "detail.log")
+        val q = PosixShell.path(script)
+        val before = PosixShell.eval(
+            script.parentFile!!,
+            "EVOMOD_SOURCE_ONLY=1; . '$q'; diag_append '$out' 'user=alice pass=secret'"
+        )
+        assertEquals("gated diag_append сообщает, что запись пропущена", 1, before.code)
+        assertFalse("без script-log.on подробный лог не пишется", out.exists())
+
+        File(run, "script-log.on").writeText("")
+        val after = PosixShell.eval(
+            script.parentFile!!,
+            "EVOMOD_SOURCE_ONLY=1; . '$q'; diag_append '$out' 'user=alice pass=secret'; " +
+                "printf '%s\\n' 'user \"foo bar\" password \"my secret\"' 'ppp_passwd=topsecret' 'pass_len=7' | diag_clean"
+        )
+        assertEquals(after.out, 0, after.code)
+        assertTrue(out.readText().contains("user=alice"))
+        assertTrue(after.out.contains("user ***"))
+        assertTrue(after.out.contains("ppp_passwd=***"))
+        assertTrue(after.out.contains("pass_len=7"))
+        assertFalse(after.out.contains("foo bar"))
+        assertFalse(after.out.contains("my secret"))
+        assertFalse(after.out.contains("topsecret"))
+    }
+
+    @Test
+    fun atTraceFilterDropsUnsolicitedSmsAndCallNotifications() {
+        val script = script()
+        val q = PosixShell.path(script)
+        val r = PosixShell.eval(
+            script.parentFile!!,
+            "EVOMOD_SOURCE_ONLY=1; . '$q'; printf '%s\\n' 'OK' '+CSQ: 20,0' '+CMT: ,24' '0011000B919700000000F60000AA0A0445' " +
+                "'+CLIP: \"+79000000000\",145' '+CUSD: 0,\"balance\",15' '+CMTI: \"SM\",1' 'RING' | diag_at_resp_filter"
+        )
+        assertEquals(r.out, 0, r.code)
+        assertTrue(r.out.contains("OK"))
+        assertTrue(r.out.contains("+CSQ: 20,0"))
+        assertFalse(r.out.contains("+CMT"))
+        assertFalse(r.out.contains("0011000B"))
+        assertFalse(r.out.contains("+79000000000"))
+        assertFalse(r.out.contains("balance"))
+        assertFalse(r.out.contains("RING"))
+    }
+
+    @Test
+    fun identFilterDropsSensitiveAtiLinesAndMasksLongNumbers() {
+        val script = script()
+        val q = PosixShell.path(script)
+        val r = PosixShell.eval(
+            script.parentFile!!,
+            "EVOMOD_SOURCE_ONLY=1; . '$q'; printf '%s\\n' 'Manufacturer: HUAWEI' 'Model: E1550' " +
+                "'Revision: 1.0' 'IMEI: 123456789012345' 'Serial: ABC999' '+CMT: ,24' 'secret sms text' 'OK' " +
+                "'MAC: 00:11:22:33:44:55' '123456789012345678' 'OK' | diag_ident_filter"
+        )
+        assertEquals(r.out, 0, r.code)
+        assertTrue(r.out.contains("Manufacturer: HUAWEI"))
+        assertTrue(r.out.contains("Model: E1550"))
+        assertTrue(r.out.contains("Revision: 1.0"))
+        assertTrue(r.out.contains("***"))
+        assertFalse(r.out.contains("123456789012345"))
+        assertFalse(r.out.contains("ABC999"))
+        assertFalse(r.out.contains("secret sms"))
+        assertFalse(r.out.contains("00:11:22:33:44:55"))
+        assertFalse(r.out.contains("123456789012345678"))
+    }
+
+    @Test
+    fun diagRotationKeepsFileUnderThresholdAndModeswitchEarlyFailureIsLogged() {
+        val script = script()
+        val logs = File(tmp.root, "base/logs").apply { mkdirs() }
+        val run = File(tmp.root, "base/run").apply { mkdirs() }
+        File(run, "script-log.on").writeText("")
+        val big = File(logs, "rot.log")
+        big.writeText((1..3000).joinToString("\n") { "line $it " + "x".repeat(80) } + "\n")
+        val q = PosixShell.path(script)
+        val r = PosixShell.eval(
+            script.parentFile!!,
+            "EVOMOD_SOURCE_ONLY=1; . '$q'; diag_append '$big' 'tail entry'; " +
+                "d='${root}/base/toolbin'; mkdir -p \"\$d\"; " +
+                "for c in date mkdir chmod wc tail sed mv rm cat tr flock sleep stat kill ln; do " +
+                "p=\$(command -v \"\$c\" 2>/dev/null) && ln -s \"\$p\" \"\$d/\$c\" 2>/dev/null || true; done; " +
+                "PATH=\"\$d\"; USB_VENDOR=ffff; USB_PRODUCT=0000; transient_fails=0; em_switch_mode || true"
+        )
+        assertEquals(r.out, 0, r.code)
+        assertTrue("ротация должна уменьшить файл: ${big.length()}", big.length() < 200_000)
+        assertTrue(big.readText().contains("tail entry"))
+        val ms = File(logs, "modem-modeswitch.log").readText()
+        assertTrue(ms.contains("reason=no-tool"))
+    }
+
+    @Test
+    fun diagIncludesUsbmiscCdcWdmAndRndisModules() {
+        val text = asset("evo-modem.sh").readText()
+        assertTrue(text.contains("/sys/class/usbmisc/cdc-wdm*"))
+        assertTrue(text.contains("rndis|usbnet"))
+        assertTrue(text.contains("diag_dmesg_usb_filter"))
+    }
+
+    @Test
     fun tsvIsWellFormedAndHasUniqueExactRows() {
         val rows = asset("evo-modem-profiles.tsv").readLines()
             .filter { it.isNotBlank() && !it.startsWith("#") }
