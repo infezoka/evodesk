@@ -49,6 +49,10 @@ object Applier {
         }
         // Обложка трека на приборке: штатная карточка media.listen через нативный хук (CoverBridge).
         if (feature.id == CoverBridge.FEATURE_ID) return CoverBridge.apply(ctx, on)
+        // USB-модем: тумблер хранит enabled в features/f_modem, обвязка — evo-modem-apply.sh.
+        if (feature.id == com.evolute.evodeck.core.modem.ModemStore.FEATURE_ID) {
+            return com.evolute.evodeck.core.modem.ModemController.applyToggle(ctx, on, deadline)
+        }
         // AVAS: вендорные ключи Settings.Global + HIDL setAvasMode (AvasBridge).
         if (feature.id == com.evolute.evodeck.core.avas.AvasBridge.FEATURE_ID) {
             return com.evolute.evodeck.core.avas.AvasBridge.apply(ctx, on)

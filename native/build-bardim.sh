@@ -25,10 +25,10 @@ find "$out" -maxdepth 1 -type f -name '*.class' -delete
 rm -f "$out/classes.dex"
 
 echo "javac..."
-"$javac" -encoding UTF-8 -source 17 -target 17 -classpath "$android_jar" -d "$out" "$src/EvoBarDimTask.java"
+"$javac" -encoding UTF-8 -source 17 -target 17 -classpath "$android_jar" -d "$out" "$src"/*.java
 
 echo "d8..."
-mapfile -t classes < <(find "$out" -maxdepth 1 -type f -name 'EvoBarDim*.class' | sort)
+mapfile -t classes < <(find "$out" -maxdepth 1 -type f \( -name 'EvoBarDim*.class' -o -name 'EvoModemBar*.class' \) | sort)
 [[ ${#classes[@]} -gt 0 ]] || evo_die "javac не создал EvoBarDim*.class"
 "$d8" --min-api 26 --output "$out" "${classes[@]}"
 dex="$out/classes.dex"

@@ -681,6 +681,7 @@ static void *loop_thread(void *arg) {
     int lastHide = 0;
     long long hideUntil = 0;
     long long lastScanAt = 0;
+    long long lastModemTick = 0;
     // bar.dim читаем чаще heartbeat: полосы идут за overlay без заметного отставания.
     for (unsigned beat = 0; running; beat++) {
         if (beat % 4 == 0) write_alive();
@@ -717,6 +718,12 @@ static void *loop_thread(void *arg) {
             lastScanAt = now;
             g_want = val;
             g_hide = hide;
+            post = 1;
+        }
+        // Индикатор модема читает tmpfs-состояние в Java-задаче; обновляем раз в секунду,
+        // даже если затемнение/скрытие полос не менялись.
+        if (!post && now - lastModemTick >= 1000) {
+            lastModemTick = now;
             post = 1;
         }
         if (post && g_ready && g_handler && g_task && g_post) {

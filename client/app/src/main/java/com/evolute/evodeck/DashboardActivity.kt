@@ -1283,6 +1283,12 @@ class DashboardActivity : ComponentActivity() {
             "wheel_keys" -> startActivity(
                 com.evolute.evodeck.ui.wheel.WheelKeysActivity.intent(this)
             )
+            com.evolute.evodeck.core.modem.ModemStore.SETTINGS_ID -> startActivity(
+                com.evolute.evodeck.ui.modem.ModemSettingsActivity.intent(this)
+            )
+            com.evolute.evodeck.core.modem.ModemStore.MESSAGES_ID -> startActivity(
+                com.evolute.evodeck.ui.modem.ModemMessagingActivity.intent(this)
+            )
             "security" -> securityDialog()
             "logs" -> logsDialog()
             "thanks" -> openThanks()

@@ -72,7 +72,10 @@ internal object StageFiles {
         name.endsWith(".sh") -> listOf("apply/$name" to RUN)
         name.endsWith(".dex") || name.endsWith(".json") -> listOf("apply/$name" to READ, "agents/$name" to READ)
         name.endsWith(".so") -> listOf("bin/$name" to READ)
+        name.endsWith(".ko") -> listOf("kmod/$name" to READ)
         name == "evo-inject32" || name == "evo-inject64" -> listOf("bin/$name" to RUN)
+        name == "evo-modeswitch" -> listOf("bin/$name" to RUN)
+        name == "evo-modeswitch-config.bin" -> listOf("apply/$name" to READ)
         else -> emptyList()
     }
 
@@ -95,7 +98,7 @@ internal object StageFiles {
     /** Одна команда: каталоги, метка, размеры и, если [full], sha256. */
     fun lookCommand(items: List<Item>, full: Boolean, base: String = BASE): String {
         val files = items.joinToString(" ") { it.path }
-        return "mkdir -p $base/bin $base/agents $base/apply $base/run $base/logs 2>/dev/null; chmod 755 $base 2>/dev/null; " +
+        return "mkdir -p $base/bin $base/agents $base/apply $base/kmod $base/run $base/logs 2>/dev/null; chmod 755 $base 2>/dev/null; " +
             "chmod 777 $base/run $base/logs 2>/dev/null; if cd $base 2>/dev/null; then echo \"S|\$(cat $STAMP 2>/dev/null)\"; " +
             "stat -c 'Z|%s|%n' $files 2>/dev/null; " +
             (if (full) "sha256sum $files 2>/dev/null; " else "") + "fi; echo $END"
@@ -214,7 +217,9 @@ internal object StageFiles {
             "r=\${f#$base/}; case \"\$keep\" in *\" \$r \"*) continue ;; esac; " +
             "case \"\$r\" in apply/status-*|apply/killed|apply/sysrq-on|apply/early-suspend|*$TMP*) ;; *) rm -rf \"\$f\" ;; esac; done 2>/dev/null; " +
             "find $base/apply $base/agents $base/bin -name '*$TMP*' -mtime +0 -exec rm -f {} + 2>/dev/null; " +
-            "chmod 755 $base/apply $base/agents $base/bin 2>/dev/null; true"
+            "keepk=' ${items.filter { it.path.startsWith("kmod/") }.joinToString(" ") { it.path }} '; for f in $base/kmod/*; do [ -e \"\$f\" ] || continue; " +
+            "r=\${f#$base/}; case \"\$keepk\" in *\" \$r \"*) continue ;; esac; rm -rf \"\$f\"; done 2>/dev/null; " +
+            "chmod 755 $base/apply $base/agents $base/bin $base/kmod 2>/dev/null; true"
 
     /** Сначала данные на диск, потом метка: иначе перезагрузка оставит метку при пустых файлах. */
     fun stampCommand(stamp: String, items: List<Item>, base: String = BASE): String =

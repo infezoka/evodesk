@@ -45,6 +45,11 @@ public final class EvoBarDimTask implements Runnable {
         } catch (Throwable t) {
             nativeLog("tint failed: " + t);
         }
+        try {
+            EvoModemBar.apply();
+        } catch (Throwable t) {
+            nativeLog("modem bar failed: " + t);
+        }
     }
 }
 

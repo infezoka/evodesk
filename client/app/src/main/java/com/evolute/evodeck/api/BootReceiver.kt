@@ -57,7 +57,9 @@ internal val BOOT_OWN_PATH = setOf(
     com.evolute.evodeck.core.avas.AvasBridge.FEATURE_ID,
     // Кнопки руля поднимает WheelKeyService.start ниже (guard с проверкой версии/маркера); повторный
     // CapabilityExecutor-apply на загрузке перезапускал агента и мог откатиться в off по watchdog.
-    "wheel_remap"
+    "wheel_remap",
+    // USB-модем: демон и хук индикатора поднимает хранитель (ModemController.ensureAsync) после старта.
+    com.evolute.evodeck.core.modem.ModemStore.FEATURE_ID
 )
 
 /**

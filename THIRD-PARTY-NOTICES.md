@@ -10,6 +10,9 @@ EvoDeck включает сторонние компоненты. Ниже — �
 |-----------|-------|----------|---------------|
 | **Слой EvoDeck** | `assets/evodeck/evo.dex` | разработка EvoDeck | Скомпилированные классы `EvoAdapter`, `EvoAvas`, `EvoCar`, `EvoHvac`, `EvoHvacDaemon`, `EvoInstall`, `EvoInstallSimple`, `EvoKeys`, `QnxCmd`; исходники — `native/src/`. |
 | **Инжектор и хуки EvoDeck** | `native/inject/*`, ассеты `evo-inject*`/`*.so` | разработка EvoDeck | Минимальный ptrace-инжектор и `.so`-хуки без сторонних библиотек. |
+| **usb_modeswitch** | `assets/evodeck/evo-modeswitch` | GPL-2.0-or-later | Официальный `usb_modeswitch` 2.6.2 (https://www.draisberghof.de/usb_modeswitch/, исходники в `usb-modeswitch-2.6.2.tar.bz2`), собран под Android arm64 скриптом `native/build-usb-modeswitch.sh`. Статически содержит libusb. |
+| **usb_modeswitch-data** | `assets/evodeck/evo-modeswitch-config.bin` | GPL-2.0-or-later | Официальная база конфигураций `usb-modeswitch-data` 20191128 (https://www.draisberghof.de/usb_modeswitch/), упакована из `usb_modeswitch.d/` (gzip-tar). |
+| **libusb** | статически в `evo-modeswitch` | LGPL-2.1-or-later | `libusb` 1.0.27 (https://github.com/libusb/libusb, исходники в `libusb-1.0.27.tar.bz2`), статическая сборка; исходники и скрипт сборки доступны для пересборки/замены библиотеки. |
 
 Внешние JS-инжекторы и их компоненты в составе APK и зависимостях
 **не используются**.
@@ -30,4 +33,5 @@ EvoDeck включает сторонние компоненты. Ниже — �
 ## Код EvoDeck
 
 Все скрипты и хелперы в `client/app/src/main/assets/evodeck/` имеют имена
-`evo-*` и написаны для EvoDeck. Сторонние скрипты и модули в состав APK не входят.
+`evo-*` и написаны для EvoDeck. Сторонние скрипты и модули, кроме указанных выше
+`usb_modeswitch` и статически связанного `libusb`, в состав APK не входят.
