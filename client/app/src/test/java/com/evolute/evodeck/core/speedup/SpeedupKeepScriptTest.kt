@@ -89,7 +89,10 @@ class SpeedupKeepScriptTest {
     private fun run(mode: String): Pair<Int, String> {
         val cmd = f("cmd.sh")
         cmd.writeText(
-            "cd \"\$(dirname \"\$0\")\" || exit 99\nPATH=\"\$(pwd)/bin:\$PATH\"; export PATH\n. ./keep.sh $mode\n"
+            "cd \"\$(dirname \"\$0\")\" || exit 99\nPATH=\"\$(pwd)/bin:\$PATH\"; export PATH\n" +
+                // Не `. ./keep.sh $mode`: в dash dot-команда не передаёт позиционные параметры,
+                // и скрипт молча запускался в режиме ensure вместо check.
+                "exec sh ./keep.sh $mode\n"
         )
         return PosixShell.run(cmd).let { it.code to it.out.trim().lines().last() }
     }

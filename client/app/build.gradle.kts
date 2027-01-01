@@ -50,6 +50,11 @@ if (!releaseKeystoreReady) {
     )
 }
 
+// Форки считаются от текущего железа. Вес модулей: :app — основной объём тестов,
+// :fogbrake и :sleepfix — заметно меньше; сумма (2/3 + 1/4 + 1/8) укладывается в ядра
+// при org.gradle.parallel=true, а на 1–2 ядрах остаётся минимум по одному.
+val testForks = (Runtime.getRuntime().availableProcessors() * 2 / 3).coerceAtLeast(1)
+
 android {
     namespace = "com.evolute.evodeck"
     compileSdk = 34
@@ -126,6 +131,11 @@ android {
     androidResources {
         noCompress += "evo-inject"
         noCompress += "evo-inject32"
+    }
+    testOptions {
+        unitTests.all {
+            it.maxParallelForks = testForks
+        }
     }
 }
 

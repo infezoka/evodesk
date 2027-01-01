@@ -248,7 +248,8 @@ class DeviceDiagShellTest {
         stub("dumpsys", "exit 7")
         val out = runMute()
         assertEquals("спросили один раз", 1, File(tmp.root, "asked").readLines().size)
-        assertTrue(out, "rc=137 live=[" in out && "rc=- live=[не спрашивали: предыдущий запрос завис ]" in out)
+        // toybox timeout отдаёт 137, GNU/uutils timeout без --preserve-status — 124.
+        assertTrue(out, Regex("rc=(124|137) live=\\[").containsMatchIn(out) && "rc=- live=[не спрашивали: предыдущий запрос завис ]" in out)
         // Код: 7, а у toybox `timeout` на мгновенной команде бывает 127.
         assertTrue(out, Regex("\ndumpsys audio rc=(7|127) size=0\n").containsMatchIn(out) && "=== logs/voice-mute.log" in out)
         val s = VoiceDiag.summary(out)

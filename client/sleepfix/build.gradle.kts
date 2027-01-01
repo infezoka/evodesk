@@ -21,6 +21,9 @@ fun signingValue(prop: String, env: String): String? =
 
 val releaseStore = signingValue("storeFile", "EVODECK_KEYSTORE")?.let { rootProject.file(it) }
 
+// Динамический бюджет форков от числа ядер; :app и :fogbrake делят те же ядра.
+val testForks = (Runtime.getRuntime().availableProcessors() / 8).coerceAtLeast(1)
+
 android {
     namespace = "com.evolute.sleepfix"
     compileSdk = 34
@@ -66,6 +69,11 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
+    testOptions {
+        unitTests.all {
+            it.maxParallelForks = testForks
+        }
+    }
 }
 
 dependencies {

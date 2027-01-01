@@ -126,14 +126,15 @@ class EvoIconsTest {
         assertEquals(emptyList<String>(), bad)
     }
 
-    /** `docs/icon-preview.html` собран из этого же кода. Изменили иконку — скопируйте готовый файл из `build/`. */
+    /** `docs/icon-preview.html` собран из этого же кода. Изменили иконку — скопируйте готовый файл из временного пути. */
     @Test
     fun previewIsUpToDate() {
         val dir = docs ?: return // в публичном снимке docs/ не публикуется
         val html = preview()
         val doc = File(dir, "icon-preview.html")
         if (doc.isFile && doc.readText().replace("\r\n", "\n") == html) return
-        val out = File("build/icon-preview.html").apply { parentFile.mkdirs(); writeText(html) }
+        val out = java.nio.file.Files.createTempDirectory("evodeck-icon-preview")
+            .resolve("icon-preview.html").toFile().apply { writeText(html) }
         throw AssertionError("docs/icon-preview.html устарел: скопируйте ${out.absolutePath}")
     }
 
