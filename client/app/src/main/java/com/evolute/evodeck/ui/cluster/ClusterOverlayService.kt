@@ -791,7 +791,8 @@ class ClusterOverlayService : Service() {
         private const val NOTIF_ID = 4182
         private const val SHOW_RETRY_MS = 60_000L
         private const val RESUME_DELAY_MS = 2_000L
-        private const val BIND_TIMEOUT_MS = 3_000L
+        /** С запасом: сразу после перезагрузки процесс сторожа поднимается не за 3 с, а слой сам не вернётся. */
+        private const val BIND_TIMEOUT_MS = 15_000L
         /** Значение карточки: число (со знаком/дробью), необязательный пробел, единица. */
         /**
          * Можно ли показать окно виджета. С 1.82 размещение свободное: только экран
