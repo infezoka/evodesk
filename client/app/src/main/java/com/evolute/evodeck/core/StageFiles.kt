@@ -71,6 +71,7 @@ internal object StageFiles {
     fun targets(name: String): List<Pair<String, Int>> = when {
         name.endsWith(".sh") -> listOf("apply/$name" to RUN)
         name.endsWith(".dex") || name.endsWith(".json") -> listOf("apply/$name" to READ, "agents/$name" to READ)
+        name.endsWith(".tsv") -> listOf("apply/$name" to READ)
         name.endsWith(".so") -> listOf("bin/$name" to READ)
         name.endsWith(".ko") -> listOf("kmod/$name" to READ)
         name == "evo-inject32" || name == "evo-inject64" -> listOf("bin/$name" to RUN)

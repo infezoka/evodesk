@@ -22,6 +22,7 @@ class StageFilesTest {
 
     private val assets = linkedMapOf(
         "evo-common.sh" to "LOGS=1\n".toByteArray(),
+        "evo-modem-profiles.tsv" to "vid\tpid\n12d1\t1001\n".toByteArray(),
         "evo-keys-apply.sh" to "echo APPLY_OK\n".toByteArray(),
         "evo.dex" to ByteArray(5_000) { (it * 7).toByte() },
         "evo-inject64" to ByteArray(900) { 3 },
@@ -77,8 +78,9 @@ class StageFilesTest {
         assertAllGood()
         assertEquals("149:1", file(".stage").readText())
         assertTrue("evo-inject64 запускаемый", file("bin/evo-inject64").canExecute())
+        assertFalse("tsv только для чтения", file("apply/evo-modem-profiles.tsv").canExecute())
         assertEquals(items.map { it.path }, pushed)
-        assertEquals(listOf("ассеты разложены: заменено 6, все 6 целы"), notes)
+        assertEquals(listOf("ассеты разложены: заменено 7, все 7 целы"), notes)
         ensure(locked = { error("целым файлам замок не нужен") })
         assertEquals(1, commands.size)
         assertEquals(1, notes.size)
@@ -94,7 +96,7 @@ class StageFilesTest {
         ensure()
         assertAllGood()
         assertEquals("целое не трогаем", (zero + "agents/evo.dex").toSet(), pushed.toSet())
-        assertTrue(notes.last(), notes.last().startsWith("ассеты были повреждены при верной метке (целых 2, пустых 3, нет 1, не совпало 0; пуст: apply/evo-common.sh"))
+        assertTrue(notes.last(), notes.last().startsWith("ассеты были повреждены при верной метке (целых 3, пустых 3, нет 1, не совпало 0; пуст: apply/evo-common.sh"))
     }
 
     /** Те же нулевые копии в кэше приложения, которые раньше уходили на машину как готовые. */
@@ -150,7 +152,7 @@ class StageFilesTest {
         )) {
             transfer = bad
             val e = assertThrows(StageFiles.Broken::class.java) { ensure() }
-            assertTrue(e.message!!, "НЕ разложены — целых 5, пустых 1" in e.message!!)
+            assertTrue(e.message!!, "НЕ разложены — целых 6, пустых 1" in e.message!!)
             assertFalse(file(".stage").exists())
         }
         assertTrue(dir.walk().none { "evo-tmp" in it.name })
@@ -191,7 +193,7 @@ class StageFilesTest {
         assertEquals(3, pushed.size)
         assertFalse(file(".stage").exists())
         ensure()
-        assertEquals(3, pushed.size)
+        assertEquals(4, pushed.size)
         assertAllGood()
     }
 
@@ -270,7 +272,7 @@ class StageFilesTest {
             "echo '=== evodeck files'; cd $base && sha256sum apply/* bin/* agents/* 2>/dev/null | awk '{print substr(\$1,1,12), \$2}'; echo '=== adapter ids'"
         ).out
         assertEquals(
-            "целых 3, пустых 1, нет 1, не совпало 1; пуст: apply/evo-common.sh; нет: agents/evo.dex; не совпал: apply/evo.dex",
+            "целых 4, пустых 1, нет 1, не совпало 1; пуст: apply/evo-common.sh; нет: agents/evo.dex; не совпал: apply/evo.dex",
             StageFiles.compare(raw, items)
         )
         assertTrue(StageFiles.compare(raw.substringBefore("=== adapter"), items).startsWith("не сверены"))

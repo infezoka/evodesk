@@ -14,6 +14,12 @@ EvoDeck включает сторонние компоненты. Ниже — �
 | **usb_modeswitch-data** | `assets/evodeck/evo-modeswitch-config.bin` | GPL-2.0-or-later | Официальная база конфигураций `usb-modeswitch-data` 20191128 (https://www.draisberghof.de/usb_modeswitch/), упакована из `usb_modeswitch.d/` (gzip-tar); исходники и `COPYING.usb-modeswitch-data` — в `third_party/usb_modeswitch/`. |
 | **libusb** | статически в `evo-modeswitch` | LGPL-2.1-or-later | `libusb` 1.0.27 (https://github.com/libusb/libusb), статическая сборка; исходники `libusb-1.0.27.tar.bz2` и `COPYING.libusb` — в `third_party/usb_modeswitch/`, пересборка/замена — скриптом `native/build-usb-modeswitch.sh`. |
 
+## Данные в составе APK
+
+| Компонент | Файлы | Лицензия | Обязательства |
+|-----------|-------|----------|---------------|
+| **Профили модемов EvoDeck** | `assets/evodeck/evo-modem-profiles.tsv` | GPL-2.0-or-later (данные правил ModemManager) | Таблица VID:PID, ролей USB-интерфейсов и флагов `ID_MM_*` извлечена скриптом `scripts/gen-modem-profiles.py` (перегенерация: `python3 scripts/gen-modem-profiles.py`) из снимка правил ModemManager в `third_party/modemmanager/rules/` (https://github.com/linux-mobile-broadband/ModemManager, ревизия `2c0ecd7`). Строка `12d1:1001` дополнительно добавлена по локальному наблюдению EvoDeck (Huawei E1550: модемный/PPP-порт — if #0; if #2 отвечает на AT, но PPP по нему не поднимается). Код ModemManager в APK не входит и не исполняется; текст лицензии — `third_party/modemmanager/COPYING`. |
+
 Внешние JS-инжекторы и их компоненты в составе APK и зависимостях
 **не используются**.
 

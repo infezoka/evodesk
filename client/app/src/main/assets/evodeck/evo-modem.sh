@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # evo-modem.sh — сервис USB-модема EvoDeck (оригинальная реализация).
-# CLI: daemon | stop | down | up | restart | status | sms-list | sms-send | ussd
+# CLI: daemon | stop | down | up | restart | status | profile | sms-list | sms-send | ussd
 set -u
 
 APP_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -20,6 +20,10 @@ GUARD_PATH=/data/local/tmp/evodeck/priv/modem.guard
 PPP_OPTS=$PRIV_DIR/modem.ppp.options
 MODESWITCH_DIR=$PRIV_DIR/modeswitch.d
 CONF_PATH=/data/local/tmp/evodeck/priv/modem.conf
+PROFILE_DIR=/data/local/tmp/evodeck/priv/modem-profiles
+WAKE_FILE=$RUN/modem.wake
+WAKE_HANDLER=$PRIV_DIR/modem-wake.sh
+EVENT_PID=
 OLD_CONF_PATH=$RUN/modem.conf
 
 PROBE_ADDR=${EVOMOD_PROBE_ADDR:-1.1.1.1}
@@ -61,7 +65,13 @@ ZTE_WEB_ERR=
 USB_NODE=
 USB_VENDOR=
 USB_PRODUCT=
+USB_SERIAL=
+USB_MODEL=
+MODEM_KEY=
+MODEM_MODEL=
+LAST_MODEM_KEY=
 USB_MASS=0
+USB_IGNORED=0
 NET_NAME=
 WDM_NODE=
 TTY_NAME=
@@ -72,6 +82,16 @@ ACTIVE_GW=
 ACTIVE_DNS=
 QMI_NET=
 MOD_FAILS=0
+DIAL_RESET_DONE=0
+
+PROFILE_VID=
+PROFILE_PID=
+PROFILE_FAMILY=
+PROFILE_AT_IF=
+PROFILE_PPP_IF=
+PROFILE_IGNORE_IF=
+PROFILE_QUIRKS=
+PROFILE_SOURCE=
 
 note() {
     evo_log_enabled || return 0
@@ -85,37 +105,28 @@ note() {
 cfg_load() {
     CFG_ENABLED=0
     CFG_APN_MODE=auto
-    CFG_APN=internet
+    CFG_APN=${EVOMOD_DEFAULT_APN:-internet}
     CFG_USER=
     CFG_PASS=
-    CFG_DIAL=*99#
+    CFG_DIAL='*99#'
     CFG_KIND=auto
     mkdir -p /data/local/tmp/evodeck/priv 2>/dev/null; chmod 700 /data/local/tmp/evodeck/priv 2>/dev/null || true
-    if [ ! -r "$CONF_PATH" ] && [ -r "$OLD_CONF_PATH" ]; then
-        _ctmp="${CONF_PATH}.migrate.$$"
-        if cp "$OLD_CONF_PATH" "$_ctmp" 2>/dev/null && chmod 600 "$_ctmp" 2>/dev/null; then
-            mv -f "$_ctmp" "$CONF_PATH" 2>/dev/null && rm -f "$OLD_CONF_PATH" 2>/dev/null || true
-        fi
-        rm -f "$_ctmp" 2>/dev/null || true
-    fi
     [ -r "$CONF_PATH" ] || return 0
     while IFS='=' read -r key val || [ -n "${key:-}" ]; do
         key=$(printf '%s' "${key:-}" | tr -d '\r')
         val=$(printf '%s' "${val:-}" | tr -d '\r')
         case "$key" in
             enabled) CFG_ENABLED=$val ;;
-            apn_mode) CFG_APN_MODE=$val ;;
-            apn) [ -n "$val" ] && CFG_APN=$val ;;
-            user) CFG_USER=$val ;;
-            pass) CFG_PASS=$val ;;
-            dial) [ -n "$val" ] && CFG_DIAL=$val ;;
-            type) [ -n "$val" ] && CFG_KIND=$val ;;
         esac
     done < "$CONF_PATH"
     CFG_ENABLED=$(printf '%s' "$CFG_ENABLED" | tr -cd '01')
     [ -n "$CFG_ENABLED" ] || CFG_ENABLED=0
+}
+
+_cfg_sanitize() {
+    [ "$CFG_APN_MODE" = "manual" ] || CFG_APN_MODE=auto
     [ "$CFG_APN_MODE" = "manual" ] || CFG_APN=${EVOMOD_DEFAULT_APN:-internet}
-    [ -n "$CFG_APN" ] || CFG_APN=internet
+    [ -n "$CFG_APN" ] || CFG_APN=${EVOMOD_DEFAULT_APN:-internet}
     [ -n "$CFG_DIAL" ] || CFG_DIAL='*99#'
     CFG_APN=$(printf '%s' "$CFG_APN" | tr -d '"\r\n;')
     CFG_DIAL=$(printf '%s' "$CFG_DIAL" | tr -d '"\r\n;')
@@ -124,11 +135,38 @@ cfg_load() {
     case "$CFG_KIND" in ncm|rndis) CFG_KIND=net ;; esac
 }
 
+# Профиль текущего модема: нет файла — «Автоматически», пустые логин/пароль.
+em_cfg_profile() {
+    [ -d "$PROFILE_DIR" ] || { mkdir -p "$PROFILE_DIR" 2>/dev/null && chmod 700 "$PROFILE_DIR" 2>/dev/null || true; }
+    CFG_APN_MODE=auto
+    CFG_APN=${EVOMOD_DEFAULT_APN:-internet}
+    CFG_USER=
+    CFG_PASS=
+    CFG_DIAL='*99#'
+    CFG_KIND=auto
+    [ -n "${MODEM_KEY:-}" ] || { _cfg_sanitize; return 0; }
+    _pfile="$PROFILE_DIR/$MODEM_KEY.conf"
+    [ -r "$_pfile" ] || { _cfg_sanitize; return 0; }
+    while IFS='=' read -r pkey pval || [ -n "${pkey:-}" ]; do
+        pkey=$(printf '%s' "${pkey:-}" | tr -d '\r')
+        pval=$(printf '%s' "${pval:-}" | tr -d '\r')
+        case "$pkey" in
+            apn_mode) CFG_APN_MODE=$pval ;;
+            apn) [ -n "$pval" ] && CFG_APN=$pval ;;
+            user) CFG_USER=$pval ;;
+            pass) CFG_PASS=$pval ;;
+            dial) [ -n "$pval" ] && CFG_DIAL=$pval ;;
+            type) [ -n "$pval" ] && CFG_KIND=$pval ;;
+        esac
+    done < "$_pfile"
+    _cfg_sanitize
+}
+
 state_store() {
     mkdir -p /data/local/tmp/evodeck 2>/dev/null || true
-    fresh=$(printf 'enabled=%s\npresent=%s\nstage=%s\niface=%s\nip=%s\ngw=%s\ndns=%s\noperator=%s\nnettype=%s\nbars=%s\nregistered=%s\nsim=%s\nmode=%s\nat_port=%s\ncdc=%s\nqmi_net=%s\nerror=%s' \
+    fresh=$(printf 'enabled=%s\npresent=%s\nstage=%s\niface=%s\nip=%s\ngw=%s\ndns=%s\noperator=%s\nnettype=%s\nbars=%s\nregistered=%s\nsim=%s\nmode=%s\nat_port=%s\ncdc=%s\nqmi_net=%s\nmodem_key=%s\nmodem_model=%s\nvid=%s\npid=%s\nerror=%s' \
         "$ST_ENABLED" "$ST_PRESENT" "$ST_STAGE" "$ST_IFACE" "$ST_ADDR" "$ST_GW" "$ST_DNS" \
-        "$ST_OPER" "$ST_TYPE" "$ST_BARS" "$ST_REG" "$ST_SIM" "$ST_MODE" "$ST_ATPORT" "$WDM_NODE" "$QMI_NET" "$ST_BAD")
+        "$ST_OPER" "$ST_TYPE" "$ST_BARS" "$ST_REG" "$ST_SIM" "$ST_MODE" "$ST_ATPORT" "$WDM_NODE" "$QMI_NET" "$MODEM_KEY" "$MODEM_MODEL" "$USB_VENDOR" "$USB_PRODUCT" "$ST_BAD")
     current=$(sed '/^updated=/d' "$STATE_PATH" 2>/dev/null)
     [ "$fresh" = "$current" ] && return 0
     tmp=$(mktemp /data/local/tmp/evodeck/.modem.state.XXXXXX 2>/dev/null || true)
@@ -143,6 +181,15 @@ state_store() {
 state_clear() {
     ST_PRESENT=0
     ST_STAGE=idle
+    MODEM_KEY=
+    MODEM_MODEL=
+    USB_VENDOR=
+    USB_PRODUCT=
+    USB_SERIAL=
+    USB_MODEL=
+    NET_NAME=
+    WDM_NODE=
+    TTY_NAME=
     ST_IFACE=
     ST_ADDR=
     ST_GW=
@@ -235,7 +282,8 @@ em_tty_config() {
 
 em_at_run() {
     # $1 порт, $2 пауза ожидания строки (сек), далее — AT-команды.
-    # Всё тело в подоболочке: ошибка exec-редиректа в mksh не должна убить демон.
+    # Команды отправляются одним пакетом, ответы читаются до паузы тишины:
+    # это убирает секундные drain-паузы на каждой команде.
     (
         port=$1
         gap=$2
@@ -246,19 +294,15 @@ em_at_run() {
         drain=0
         while [ "$drain" -lt 20 ] && IFS= read -r -t 1 stale <&9 2>/dev/null; do drain=$((drain + 1)); done
         printf 'ATE0\r' >&9 2>/dev/null || true
-        drain=0
-        while [ "$drain" -lt 20 ] && IFS= read -r -t 1 stale <&9 2>/dev/null; do drain=$((drain + 1)); done
-        collected=
         for cmd in "$@"; do
             printf '%s\r' "$cmd" >&9 2>/dev/null || exit 1
-            part=
-            rows=0
-            while [ "$rows" -lt 120 ] && IFS= read -r -t "$gap" row <&9 2>/dev/null; do
-                part="$part$row
+        done
+        collected=
+        rows=0
+        while [ "$rows" -lt 200 ] && IFS= read -r -t "$gap" row <&9 2>/dev/null; do
+            collected="$collected$row
 "
-                rows=$((rows + 1))
-            done
-            collected="$collected$part"
+            rows=$((rows + 1))
         done
         exec 9>&- 2>/dev/null || true
         printf '%s' "$collected" | tr -d '\r'
@@ -394,37 +438,253 @@ em_at_ready() {
     printf '%s' "$text" | tr 'a-z' 'A-Z' | grep -q 'OK'
 }
 
+# --- профили из ModemManager (компактная таблица, без его кода и probe) -----------------
+
+em_profile_reset() {
+    PROFILE_VID=
+    PROFILE_PID=
+    PROFILE_FAMILY=
+    PROFILE_AT_IF=
+    PROFILE_PPP_IF=
+    PROFILE_IGNORE_IF=
+    PROFILE_QUIRKS=
+    PROFILE_SOURCE=
+}
+
+em_profile_lookup() {
+    _pl_vid=$(printf '%s' "${1:-}" | tr 'A-F' 'a-f')
+    _pl_pid=$(printf '%s' "${2:-}" | tr 'A-F' 'a-f')
+    PROFILE_VID=$_pl_vid
+    PROFILE_PID=$_pl_pid
+    PROFILE_FAMILY=
+    PROFILE_AT_IF=
+    PROFILE_PPP_IF=
+    PROFILE_IGNORE_IF=
+    PROFILE_QUIRKS=
+    PROFILE_SOURCE=
+    [ -n "$_pl_vid" ] && [ -n "$_pl_pid" ] || return 1
+    _pl_file=$APP_DIR/evo-modem-profiles.tsv
+    [ -r "$_pl_file" ] || return 1
+    _pl_tab=$(printf '\t')
+    _pl_matched=0
+    while IFS="$_pl_tab" read -r p_vid p_pid p_family p_at p_ppp p_ignore p_quirks p_source; do
+        case "$p_vid" in ''|\#*) continue ;; esac
+        [ "$p_at" = "-" ] && p_at=
+        [ "$p_ppp" = "-" ] && p_ppp=
+        [ "$p_ignore" = "-" ] && p_ignore=
+        [ "$p_quirks" = "-" ] && p_quirks=
+        [ "$p_vid" = "$_pl_vid" ] || continue
+        if [ "$p_pid" = "$_pl_pid" ]; then
+            PROFILE_FAMILY=$p_family
+            PROFILE_AT_IF=$p_at
+            PROFILE_PPP_IF=$p_ppp
+            PROFILE_IGNORE_IF=$p_ignore
+            PROFILE_QUIRKS=$p_quirks
+            PROFILE_SOURCE=$p_source
+            _pl_matched=1
+            break
+        fi
+        if [ "$p_pid" = "*" ] && [ "$_pl_matched" = "0" ]; then
+            PROFILE_FAMILY=$p_family
+            PROFILE_AT_IF=$p_at
+            PROFILE_PPP_IF=$p_ppp
+            PROFILE_IGNORE_IF=$p_ignore
+            PROFILE_QUIRKS=$p_quirks
+            PROFILE_SOURCE=$p_source
+            _pl_matched=2
+        fi
+    done < "$_pl_file"
+    [ "$_pl_matched" != "0" ]
+}
+
+em_profile_has_quirk() {
+    _pq=${1:-}
+    [ -n "$_pq" ] || return 1
+    case ",${PROFILE_QUIRKS:-}," in
+        *",$_pq,"*) return 0 ;;
+    esac
+    return 1
+}
+
+em_profile_device_ignored() {
+    em_profile_has_quirk device-ignore
+}
+
+em_profile_if_ignored() {
+    _pii=$(printf '%s' "${1:-}" | tr 'A-F' 'a-f')
+    [ -n "$_pii" ] && [ -n "${PROFILE_IGNORE_IF:-}" ] || return 1
+    case ",${PROFILE_IGNORE_IF}," in
+        *",$_pii,"*) return 0 ;;
+    esac
+    return 1
+}
+
+em_tty_ifnum() {
+    _ti_name=${1##*/}
+    _ti_dir=$(readlink -f "/sys/class/tty/$_ti_name/device" 2>/dev/null || true)
+    [ -n "$_ti_dir" ] || return 1
+    for _ti_base in "$_ti_dir" "$_ti_dir/.."; do
+        [ -r "$_ti_base/bInterfaceNumber" ] || continue
+        _ti_if=$(tr -d '\r\n' < "$_ti_base/bInterfaceNumber" 2>/dev/null | tr 'A-F' 'a-f')
+        [ -n "$_ti_if" ] || continue
+        printf '%s' "$_ti_if"
+        return 0
+    done
+    return 1
+}
+
+em_tty_by_if() {
+    _tb_if=$(printf '%s' "${1:-}" | tr 'A-F' 'a-f')
+    [ -n "$_tb_if" ] || return 1
+    for _tb_dev in /dev/ttyUSB* /dev/ttyACM*; do
+        [ -c "$_tb_dev" ] || continue
+        em_dev_belongs_usb "$_tb_dev" || continue
+        _tb_got=$(em_tty_ifnum "$_tb_dev" 2>/dev/null || true)
+        [ "$_tb_got" = "$_tb_if" ] || continue
+        printf '%s\n' "$_tb_dev"
+        return 0
+    done
+    return 1
+}
+
+em_at_try() {
+    _at_try_port=${1:-}
+    [ -n "$_at_try_port" ] || return 1
+    [ -c "$_at_try_port" ] || return 1
+    em_port_busy "$_at_try_port" && return 1
+    em_at_ready "$_at_try_port" || return 1
+    AT_PORT=$_at_try_port
+    mkdir -p /dev/evodeck 2>/dev/null
+    printf '%s\n' "$_at_try_port" > "$PORT_CACHE" 2>/dev/null || true
+    return 0
+}
+
 em_locate_at() {
+    _la_mode=${1:-}
     AT_PORT=
+    if [ -z "${USB_VENDOR:-}" ] || [ -z "${USB_PRODUCT:-}" ]; then
+        em_scan_usb >/dev/null 2>&1 || true
+    fi
+    [ "${USB_IGNORED:-0}" = "1" ] && return 1
+    em_profile_lookup "${USB_VENDOR:-}" "${USB_PRODUCT:-}" || true
+    _la_pref=
+    _la_strict=0
+    if [ "$_la_mode" = "ppp" ] && [ -n "$PROFILE_PPP_IF" ]; then
+        _la_pref=$PROFILE_PPP_IF
+        _la_strict=1
+    elif [ "$_la_mode" = "ppp" ]; then
+        _la_pref=$PROFILE_AT_IF
+    else
+        _la_pref=$PROFILE_AT_IF
+        [ -n "$_la_pref" ] || _la_pref=$PROFILE_PPP_IF
+    fi
     if [ -r "$PORT_CACHE" ]; then
         cached=$(cat "$PORT_CACHE" 2>/dev/null)
-        if [ -c "$cached" ] && ! em_port_busy "$cached" && em_at_ready "$cached"; then
-            AT_PORT=$cached
-            return 0
+        _la_cif=$(em_tty_ifnum "$cached" 2>/dev/null || true)
+        if [ -c "$cached" ] && ! em_profile_if_ignored "$_la_cif" &&
+            { [ -z "${USB_NODE:-}" ] || em_dev_belongs_usb "$cached"; }; then
+            if [ -z "$_la_pref" ] || [ "$_la_cif" = "$_la_pref" ]; then
+                if ! em_port_busy "$cached" && em_at_ready "$cached"; then
+                    AT_PORT=$cached
+                    return 0
+                fi
+            fi
         fi
+    fi
+    if [ -n "$_la_pref" ]; then
+        _la_cand=$(em_tty_by_if "$_la_pref" 2>/dev/null || true)
+        em_at_try "$_la_cand" && return 0
+    fi
+    if [ -n "$_la_pref" ] && em_profile_has_quirk strict-at-if &&
+        [ "$_la_mode" = "ppp" ]; then
+        # E1550: рабочий PPP-порт if #0 мог залипнуть в data-режиме. Не уходим
+        # на чужой AT-порт (PPP там не поднимается) и не трогаем живое
+        # соединение; один раз мягко сбрасываем модем через другой AT-порт.
+        if em_pppd_alive || [ -n "$(em_ip_of ppp0)" ]; then
+            return 1
+        fi
+        if [ "${DIAL_RESET_DONE:-0}" = "0" ]; then
+            _la_alt_found=0
+            for _la_alt in /dev/ttyUSB0 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB3 \
+                /dev/ttyUSB4 /dev/ttyUSB5 /dev/ttyACM0 /dev/ttyACM1 /dev/ttyACM2 /dev/ttyACM3; do
+                [ -c "$_la_alt" ] || continue
+                em_dev_belongs_usb "$_la_alt" || continue
+                em_port_busy "$_la_alt" && continue
+                _la_aif=$(em_tty_ifnum "$_la_alt" 2>/dev/null || true)
+                [ "$_la_aif" = "$_la_pref" ] && continue
+                em_profile_if_ignored "$_la_aif" && continue
+                em_at_ready "$_la_alt" || continue
+                note "AT-порт $_la_pref не готов — мягкий сброс через $_la_alt"
+                _la_rst=$(em_at_run "$_la_alt" 2 'AT+CFUN=1,1' 2>/dev/null || true)
+                _la_rst_up=$(printf '%s' "$_la_rst" | tr 'a-z' 'A-Z')
+                case "$_la_rst_up" in
+                    *OK*) _la_alt_found=1; sleep 2 ;;
+                esac
+                break
+            done
+            [ "$_la_alt_found" = "1" ] && DIAL_RESET_DONE=1
+        fi
+        return 1
+    fi
+    if [ "$_la_strict" = "1" ]; then
+        return 1
+    fi
+    if [ "$_la_mode" = "ppp" ]; then
+        _la_other=$PROFILE_AT_IF
+    else
+        _la_other=$PROFILE_PPP_IF
+    fi
+    if [ -n "$_la_other" ] && [ "$_la_other" != "$_la_pref" ]; then
+        _la_cand=$(em_tty_by_if "$_la_other" 2>/dev/null || true)
+        em_at_try "$_la_cand" && return 0
     fi
     for candidate in /dev/ttyUSB0 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB4 /dev/ttyUSB5 \
         /dev/ttyACM0 /dev/ttyACM1 /dev/ttyACM2 /dev/ttyACM3; do
         [ -c "$candidate" ] || continue
-        em_port_busy "$candidate" && continue
-        if em_at_ready "$candidate"; then
-            AT_PORT=$candidate
-            mkdir -p /dev/evodeck 2>/dev/null
-            printf '%s\n' "$candidate" > "$PORT_CACHE" 2>/dev/null || true
-            return 0
-        fi
+        _la_cif=$(em_tty_ifnum "$candidate" 2>/dev/null || true)
+        em_profile_if_ignored "$_la_cif" && continue
+        em_at_try "$candidate" && return 0
     done
     return 1
 }
 
 # --- обнаружение модема ----------------------------------------------------------------
 
+em_compute_modem_key() {
+    _mk_vid=$(printf '%s' "${USB_VENDOR:-}" | tr 'A-F' 'a-f')
+    _mk_pid=$(printf '%s' "${USB_PRODUCT:-}" | tr 'A-F' 'a-f')
+    _mk_serial=$(printf '%s' "${USB_SERIAL:-}" | tr -d ' \t\r\n')
+    _mk_serial_uc=$(printf '%s' "$_mk_serial" | tr 'a-z' 'A-Z')
+    case "$_mk_serial_uc" in
+        ''|000000000000000|00000000000000|0123456789ABCDEF|0123456789ABCDEF0123456789ABCDEF) _mk_serial= ;;
+    esac
+    _mk_hash=
+    if [ -n "$_mk_serial" ]; then
+        _mk_hash=$(printf '%s' "$_mk_serial" | sha256sum 2>/dev/null | awk '{print substr($1,1,8)}')
+    fi
+    if [ -z "$_mk_hash" ]; then
+        _mk_hash=$(printf '%s' "${USB_MODEL:-}" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9' | cut -c1-16)
+    fi
+    if [ -n "$_mk_hash" ]; then
+        MODEM_KEY="${_mk_vid}_${_mk_pid}_${_mk_hash}"
+    else
+        MODEM_KEY="${_mk_vid}_${_mk_pid}"
+    fi
+    MODEM_MODEL=${USB_MODEL:-}
+}
+
 em_scan_usb() {
     _usb_only=${1:-}
     USB_NODE=
     USB_VENDOR=
     USB_PRODUCT=
+    USB_SERIAL=
+    USB_MODEL=
+    MODEM_KEY=
+    MODEM_MODEL=
     USB_MASS=0
+    USB_IGNORED=0
+    em_profile_reset
     for node in /sys/bus/usb/devices/*; do
         [ -n "$_usb_only" ] && [ "$node" != "$_usb_only" ] && continue
         [ -r "$node/idVendor" ] || continue
@@ -456,18 +716,38 @@ em_scan_usb() {
             hint=1
         fi
         if [ "$hint" = "1" ] || [ "$mass" = "1" ]; then
+            em_profile_lookup "$vid" "$pid" || true
+            if em_profile_device_ignored; then
+                USB_IGNORED=1
+                em_profile_reset
+                continue
+            fi
+            USB_IGNORED=0
             USB_NODE=$node
             USB_VENDOR=$vid
             USB_PRODUCT=$pid
+            USB_SERIAL=$(cat "$node/serial" 2>/dev/null | tr -d '\r\n' | head -c 128 || true)
+            USB_MODEL=$(cat "$node/product" 2>/dev/null | tr -d '\r\n' | head -c 80 || true)
+            [ -n "$USB_MODEL" ] || USB_MODEL=$(cat "$node/manufacturer" 2>/dev/null | tr -d '\r\n' | head -c 80 || true)
+            em_compute_modem_key
+            if [ -z "${LAST_MODEM_KEY:-}" ]; then
+                LAST_MODEM_KEY=$MODEM_KEY
+            elif [ "$MODEM_KEY" != "$LAST_MODEM_KEY" ]; then
+                LAST_MODEM_KEY=$MODEM_KEY
+                DIAL_RESET_DONE=0
+            fi
             USB_MASS=$mass
             return 0
         fi
     done
+    em_profile_reset
     return 1
 }
 
 em_scan_net() {
     NET_NAME=
+    [ "${USB_IGNORED:-0}" = "1" ] && return 1
+    em_profile_has_quirk ignore-net && return 1
     # Сетевые интерфейсы выбранного USB-устройства (USB_NODE из em_scan_usb).
     if [ -n "${USB_NODE:-}" ]; then
         for netdir in "$USB_NODE"/net/* "$USB_NODE"/*/net/*; do
@@ -510,6 +790,8 @@ em_dev_belongs_usb() {
 
 em_scan_wdm() {
     WDM_NODE=
+    [ "${USB_IGNORED:-0}" = "1" ] && return 1
+    em_profile_has_quirk ignore-cdc-wdm && return 1
     for dev in /dev/cdc-wdm*; do
         [ -c "$dev" ] || continue
         em_dev_belongs_usb "$dev" || continue
@@ -521,9 +803,20 @@ em_scan_wdm() {
 
 em_scan_tty() {
     TTY_NAME=
+    [ "${USB_IGNORED:-0}" = "1" ] && return 1
+    for _st_if in "$PROFILE_AT_IF" "$PROFILE_PPP_IF"; do
+        [ -n "$_st_if" ] || continue
+        _st_dev=$(em_tty_by_if "$_st_if" 2>/dev/null || true)
+        if [ -n "$_st_dev" ]; then
+            TTY_NAME=$_st_dev
+            return 0
+        fi
+    done
     for dev in /dev/ttyUSB* /dev/ttyACM*; do
         [ -c "$dev" ] || continue
         em_dev_belongs_usb "$dev" || continue
+        _st_if=$(em_tty_ifnum "$dev" 2>/dev/null || true)
+        em_profile_if_ignored "$_st_if" && continue
         TTY_NAME=$dev
         return 0
     done
@@ -532,6 +825,15 @@ em_scan_tty() {
 
 em_modem_poll() {
     em_scan_usb
+    if [ "${USB_IGNORED:-0}" = "1" ]; then
+        em_profile_reset
+        NET_NAME=
+        WDM_NODE=
+        TTY_NAME=
+        ST_PRESENT=0
+        return 1
+    fi
+    em_cfg_profile
     em_scan_net
     em_scan_wdm
     em_scan_tty
@@ -698,6 +1000,7 @@ em_wait_tty_ports() {
     _i=0
     while [ "$_i" -lt "$_limit" ]; do
         em_scan_usb >/dev/null 2>&1
+        [ "${USB_IGNORED:-0}" = "1" ] && return 1
         em_scan_tty && return 0
         sleep 1
         _i=$((_i + 1))
@@ -762,9 +1065,10 @@ em_refresh_usb_interfaces() {
 }
 
 em_wait_modem_boot() {
-    _limit=${EVOMOD_BOOT_WAIT:-15}
+    _limit=${EVOMOD_BOOT_WAIT:-4}
+    _ticks=$((_limit * 2))
     _i=0
-    while [ "$_i" -lt "$_limit" ]; do
+    while [ "$_i" -lt "$_ticks" ]; do
         [ "${stop_flag:-0}" = "1" ] && return 1
         if em_modem_poll; then
             case "$ST_MODE" in
@@ -772,7 +1076,13 @@ em_wait_modem_boot() {
                 *) return 0 ;;
             esac
         fi
-        sleep 1
+        if [ -f "$WAKE_FILE" ]; then
+            rm -f "$WAKE_FILE" 2>/dev/null || true
+            sleep 0.2 2>/dev/null || sleep 1
+            _i=$((_i + 1))
+            continue
+        fi
+        sleep 0.5 2>/dev/null || sleep 1
         _i=$((_i + 1))
     done
     em_modem_poll || return 1
@@ -799,7 +1109,7 @@ em_switch_mode() {
         [ -x "$path" ] && { tool=$path; break; }
     done
     [ -n "$tool" ] || tool=$(command -v usb_modeswitch 2>/dev/null || true)
-    [ -n "$tool" ] || { note "modeswitch: инструмент не найден"; return 1; }
+    [ -n "$tool" ] || { [ "${transient_fails:-0}" = "0" ] && note "modeswitch: инструмент не найден"; return 1; }
     _sw_node=${USB_NODE:-}
     _sw_vid=${USB_VENDOR:-}
     _sw_pid=${USB_PRODUCT:-}
@@ -809,10 +1119,10 @@ em_switch_mode() {
     if [ ! -r "$cfg" ]; then
         case "$key" in
             12d1:*) : ;;
-            *) note "modeswitch: нет конфигурации для $key"; return 1 ;;
+            *) [ "${transient_fails:-0}" = "0" ] && note "modeswitch: нет конфигурации для $key"; return 1 ;;
         esac
     fi
-    note "переключение режима: $tool ($key)"
+    [ "${transient_fails:-0}" = "0" ] && note "переключение режима: $tool ($key)"
     if [ -r "$cfg" ]; then
         em_se_run "$tool" -v "$USB_VENDOR" -p "$USB_PRODUCT" -c "$cfg" >/dev/null 2>&1
         rc=$?
@@ -820,7 +1130,7 @@ em_switch_mode() {
         em_se_run "$tool" -v "$USB_VENDOR" -p "$USB_PRODUCT" -K >/dev/null 2>&1
         rc=$?
     fi
-    [ "$rc" = "0" ] || note "modeswitch вернул код $rc"
+    if [ "$rc" != "0" ] && [ "${transient_fails:-0}" = "0" ]; then note "modeswitch вернул код $rc"; fi
     ticks=0
     while [ "$ticks" -lt 20 ]; do
         [ "${stop_flag:-0}" = "1" ] && return 1
@@ -1769,33 +2079,29 @@ em_net_kind_act() {
 
 em_up_ppp() {
     if ! em_lock; then ST_STAGE=at-port; ST_BAD="AT-порт занят"; return 1; fi
-    if ! em_locate_at; then em_unlock; ST_STAGE=at-port; ST_BAD="AT-порт не отвечает"; return 1; fi
+    if ! em_locate_at ppp; then em_unlock; ST_STAGE=at-port; ST_BAD="AT-порт не отвечает"; return 1; fi
     ST_ATPORT=$AT_PORT
     ST_STAGE=sim
     state_store
-    pin_reply=$(em_at_run "$AT_PORT" 1 'AT+CPIN?' 2>/dev/null || true)
-    pin_upper=$(printf '%s' "$pin_reply" | tr 'a-z' 'A-Z')
+    main_reply=$(em_at_run "$AT_PORT" 1 'AT+CPIN?' 'AT+CREG?' 'AT+CGREG?' 'AT+CEREG?' 'AT+CSQ' 'AT+COPS?' 2>/dev/null || true)
+    pin_upper=$(printf '%s' "$main_reply" | tr 'a-z' 'A-Z')
     case "$pin_upper" in
         *READY*) ST_SIM=1 ;;
-        *"SIM PIN"*) em_unlock; ST_SIM=0; ST_REG=0; ST_BAD="модем запросил PIN-код SIM"; return 1 ;;
-        *) em_unlock; ST_SIM=0; ST_REG=0; ST_BAD="SIM-карта не готова"; return 1 ;;
+        *"SIM PIN"*) em_unlock; ST_SIM=0; ST_REG=0; ST_BAD="модем запросил PIN-код SIM"; state_store; return 1 ;;
+        *) em_unlock; ST_SIM=0; ST_REG=0; ST_BAD="SIM-карта не готова"; state_store; return 1 ;;
     esac
     ST_STAGE=registration
     reg_ok=0
-    for reg_cmd in 'AT+CREG?' 'AT+CGREG?' 'AT+CEREG?'; do
-        reg_reply=$(em_at_run "$AT_PORT" 1 "$reg_cmd" 2>/dev/null || true)
-        if printf '%s\n' "$reg_reply" | grep -Eiq '^\+C(E|G)?REG: *([0-9]+ *, *)?(1|5)'; then
-            reg_ok=1
-        fi
-    done
+    if printf '%s\n' "$main_reply" | grep -Eiq '^\+C(E|G)?REG: *([0-9]+ *, *)?(1|5)'; then
+        reg_ok=1
+    fi
     ST_REG=$reg_ok
-    csq_reply=$(em_at_run "$AT_PORT" 1 'AT+CSQ' 2>/dev/null || true)
-    csq_val=$(printf '%s\n' "$csq_reply" | awk -F'[:,]' '/^\+CSQ:/ {gsub(/ /, "", $2); print $2; exit}')
+    csq_val=$(printf '%s\n' "$main_reply" | awk -F'[:,]' '/^\+CSQ:/ {gsub(/ /, "", $2); print $2; exit}')
     ST_BARS=$(em_csq_bars "$csq_val")
-    cops_reply=$(em_at_run "$AT_PORT" 1 'AT+COPS?' 2>/dev/null || true)
-    ST_OPER=$(printf '%s\n' "$cops_reply" | awk -F'"' '/^\+COPS:/ {print $2; exit}')
-    act_val=$(printf '%s\n' "$cops_reply" | awk -F',' '/^\+COPS:/ {v=$4; gsub(/[^0-9]/, "", v); print v; exit}')
+    ST_OPER=$(printf '%s\n' "$main_reply" | awk -F'"' '/^\+COPS:/ {print $2; exit}')
+    act_val=$(printf '%s\n' "$main_reply" | awk -F',' '/^\+COPS:/ {v=$4; gsub(/[^0-9]/, "", v); print v; exit}')
     ST_TYPE=$(em_net_kind_act "$act_val")
+    state_store
     if [ "$ST_REG" != "1" ]; then
         em_unlock
         ST_STAGE=registration
@@ -1804,31 +2110,29 @@ em_up_ppp() {
     fi
     ST_BAD=
     ST_STAGE=dial
+    state_store
     if ! command -v pppd >/dev/null 2>&1; then
         em_unlock
         ST_STAGE=ppp
         ST_BAD="pppd отсутствует"
         return 1
     fi
-    dns_hint=$(em_at_run "$AT_PORT" 1 'AT+CGCONTRDP=1' 2>/dev/null || true)
     if [ "$CFG_APN_MODE" = "auto" ]; then
-        apn_hint=$(em_at_run "$AT_PORT" 1 'AT+CGNAPN' 2>/dev/null || true)
-        auto_apn=$(printf '%s\n' "$apn_hint" | awk -F'"' '/^\+CGNAPN:/ {print $2; exit}')
-        [ -n "$auto_apn" ] || auto_apn=$(printf '%s\n' "$dns_hint" | awk -F'"' '/^\+CGCONTRDP:/ {print $2; exit}')
-        if [ -z "$auto_apn" ]; then
-            cgd_reply=$(em_at_run "$AT_PORT" 1 'AT+CGDCONT?' 2>/dev/null || true)
-            auto_apn=$(printf '%s\n' "$cgd_reply" | awk -F'"' '/^\+CGDCONT:/ {print $4; exit}')
-        fi
+        ctx_reply=$(em_at_run "$AT_PORT" 1 'AT+CGCONTRDP=1' 'AT+CGNAPN' 'AT+CGDCONT?' 2>/dev/null || true)
+        auto_apn=$(printf '%s\n' "$ctx_reply" | awk -F'"' '/^\+CGNAPN:/ {print $2; exit}')
+        [ -n "$auto_apn" ] || auto_apn=$(printf '%s\n' "$ctx_reply" | awk -F'"' '/^\+CGCONTRDP:/ {print $2; exit}')
+        [ -n "$auto_apn" ] || auto_apn=$(printf '%s\n' "$ctx_reply" | awk -F'"' '/^\+CGDCONT:/ {print $4; exit}')
         [ -n "$auto_apn" ] && CFG_APN=$auto_apn
+    else
+        ctx_reply=$(em_at_run "$AT_PORT" 1 'AT+CGCONTRDP=1' 2>/dev/null || true)
     fi
+    dns_hint=$ctx_reply
     em_unlock
     if em_port_busy "$AT_PORT"; then
         em_stop_pppd
         sleep 1
     fi
-    if [ -f "$PPP_TRACE" ] && [ "$(wc -c < "$PPP_TRACE" 2>/dev/null || echo 0)" -gt 65536 ]; then
-        : > "$PPP_TRACE" 2>/dev/null || true
-    fi
+    : > "$PPP_TRACE" 2>/dev/null || true
     (
         umask 077
         {
@@ -1851,6 +2155,20 @@ em_up_ppp() {
     if ! em_ppp_await_ip; then
         em_stop_pppd
         rm -f "$PPP_OPTS" 2>/dev/null || true
+        if [ "${DIAL_RESET_DONE:-0}" = "0" ] && em_profile_has_quirk soft-reset-on-dial-fail &&
+            grep -q 'status = 0x16' "$PPP_TRACE" 2>/dev/null; then
+            # E1550 после обрыва/неудачных дозвонов отвечает NO CARRIER на ATD до
+            # мягкого сброса; один раз пробуем CFUN=1,1 и даём USB перечислиться.
+            _sr_out=$(em_at_run "$AT_PORT" 2 'AT+CFUN=1,1' 2>/dev/null || true)
+            _sr_up=$(printf '%s' "$_sr_out" | tr 'a-z' 'A-Z')
+            case "$_sr_up" in
+                *OK*)
+                    DIAL_RESET_DONE=1
+                    note "дозвон без CONNECT — мягкий сброс модема"
+                    rm -f "$PORT_CACHE" 2>/dev/null || true
+                    sleep 2 ;;
+            esac
+        fi
         ST_STAGE=dial
         ST_BAD="интерфейс ppp0 не появился"
         return 1
@@ -1879,6 +2197,7 @@ em_up_ppp() {
     state_store
     if em_internet_retry ppp0 3; then
         ST_STAGE=connected
+        DIAL_RESET_DONE=0
         note "ppp0 поднят: $ACTIVE_IP"
         return 0
     fi
@@ -2244,31 +2563,32 @@ em_try_bring() {
     ST_ENABLED=1
     ST_BAD=
     guard_admit || return 1
-    em_modem_poll || { state_clear; ST_STAGE=search; ST_BAD="модем не найден"; return 1; }
+    em_modem_poll || { state_clear; ST_STAGE=search; ST_BAD=; return 1; }
     case "$ST_MODE" in
         mass|modules|unknown)
-            note "ожидание загрузки модема ($ST_MODE)"
+            ST_STAGE=modeswitch
+            ST_BAD=
             if ! em_wait_modem_boot; then
                 [ "${stop_flag:-0}" = "1" ] && return 1
-                em_modem_poll || { ST_BAD="модем не определился"; return 1; }
+                if ! em_modem_poll; then state_clear; ST_STAGE=search; ST_BAD=; return 1; fi
             fi ;;
     esac
     [ "${stop_flag:-0}" = "1" ] && return 1
     if [ "$ST_MODE" = "mass" ]; then
         ST_STAGE=modeswitch
-        em_switch_mode || {
+        ST_BAD=
+        if ! em_switch_mode; then
             [ "${stop_flag:-0}" = "1" ] && return 1
-            ST_BAD="переключение из storage-режима не удалось"
             return 1
-        }
+        fi
         [ "${stop_flag:-0}" = "1" ] && return 1
-        em_modem_poll || { ST_BAD="модем не определился"; return 1; }
+        if ! em_modem_poll; then state_clear; ST_STAGE=search; ST_BAD=; return 1; fi
     fi
     if [ -z "$NET_NAME" ] && [ -z "$TTY_NAME" ] && [ -z "$WDM_NODE" ]; then
         ST_STAGE=modules
         em_load_stack || true
         em_bind_serial_driver || true
-        em_modem_poll || { ST_BAD="устройство не распознано"; return 1; }
+        em_modem_poll || { ST_BAD=; return 1; }
     fi
     case "$ST_MODE" in
         net) em_up_net ;;
@@ -2286,11 +2606,32 @@ em_try_bring() {
     return 0
 }
 
+em_events_start() {
+    EVENT_PID=
+    command -v inotifyd >/dev/null 2>&1 || return 0
+    mkdir -p "$RUN" 2>/dev/null || true
+    printf '#!/system/bin/sh\ncase "${2##*/} ${3##*/}" in *ttyUSB*|*ttyACM*|*cdc-wdm*|*sr*|*sd*) : > "%s" 2>/dev/null || true ;; esac\n' "$WAKE_FILE" > "$WAKE_HANDLER" 2>/dev/null || return 0
+    chmod 700 "$WAKE_HANDLER" 2>/dev/null || true
+    inotifyd "$WAKE_HANDLER" /dev:mndy >/dev/null 2>&1 &
+    EVENT_PID=$!
+}
+
+em_events_stop() {
+    [ -n "${EVENT_PID:-}" ] && kill "$EVENT_PID" 2>/dev/null || true
+    EVENT_PID=
+    rm -f "$WAKE_HANDLER" "$WAKE_FILE" 2>/dev/null || true
+}
+
 em_pause() {
     _wait=${1:-1}
-    while [ "$_wait" -gt 0 ] && [ "${stop_flag:-0}" = "0" ]; do
-        sleep 1
-        _wait=$((_wait - 1))
+    _ticks=$((_wait * 5))
+    while [ "$_ticks" -gt 0 ] && [ "${stop_flag:-0}" = "0" ]; do
+        if [ -f "$WAKE_FILE" ]; then
+            rm -f "$WAKE_FILE" 2>/dev/null || true
+            return 0
+        fi
+        sleep 0.2 2>/dev/null || sleep 1
+        _ticks=$((_ticks - 1))
     done
 }
 
@@ -2320,7 +2661,7 @@ em_daemon() {
     fi
     printf '%s\n' "$$" > "$_dlock/pid" 2>/dev/null || true
     printf '%s\n' "$$" > /dev/evodeck/modem.pid 2>/dev/null || true
-    trap 'if [ "$(cat /dev/evodeck/modem.pid 2>/dev/null)" = "$$" ]; then rm -f /dev/evodeck/modem.pid 2>/dev/null; fi; if [ "$(cat /dev/evodeck/modem.daemon.lock/pid 2>/dev/null)" = "$$" ]; then rm -rf /dev/evodeck/modem.daemon.lock 2>/dev/null; fi' 0
+    trap 'em_events_stop 2>/dev/null || true; if [ "$(cat /dev/evodeck/modem.pid 2>/dev/null)" = "$$" ]; then rm -f /dev/evodeck/modem.pid 2>/dev/null; fi; if [ "$(cat /dev/evodeck/modem.daemon.lock/pid 2>/dev/null)" = "$$" ]; then rm -rf /dev/evodeck/modem.daemon.lock 2>/dev/null; fi' 0
     trap 'stop_flag=1' TERM INT HUP
     note "демон запущен"
     cfg_load
@@ -2336,7 +2677,10 @@ em_daemon() {
         state_store
         exit 0
     fi
+    rm -f "$WAKE_FILE" 2>/dev/null || true
+    em_events_start
     fails=0
+    transient_fails=0
     pause_until=0
     pause_wait_plug=0
     last_problem=
@@ -2359,7 +2703,7 @@ em_daemon() {
                 pause_wait_plug=0
                 continue
             fi
-            em_pause 5
+            em_pause 1
             continue
         fi
         if [ -n "$ST_IFACE" ] && [ -n "$ST_ADDR" ]; then
@@ -2394,43 +2738,91 @@ em_daemon() {
         else
             if em_try_bring; then
                 fails=0
+                transient_fails=0
                 last_problem=
+                DIAL_RESET_DONE=0
                 note "подключено: $ST_IFACE $ST_ADDR"
             else
-                fails=$((fails + 1))
                 problem="$ST_STAGE|$ST_BAD"
-                if [ "$problem" != "$last_problem" ]; then
-                    last_problem=$problem
-                    note "ошибка подъёма ($fails): $ST_STAGE $ST_BAD"
-                fi
-                if [ -n "$(guard_get blocked)" ]; then
-                    state_store
-                    return 0
-                fi
-                if [ "$fails" -ge 5 ]; then
-                    now=$(date +%s 2>/dev/null || echo 0)
-                    pause_until=$((now + 240))
-                    pause_wait_plug=0
-                    if ! em_modem_poll; then pause_wait_plug=1; fi
-                    fails=0
-                    note "пауза перед повтором 240с"
-                fi
+                case "$ST_STAGE" in
+                    search|boot)
+                        fails=0
+                        transient_fails=0
+                        if [ "$problem" != "$last_problem" ]; then
+                            last_problem=$problem
+                            [ "$ST_STAGE" = "search" ] || note "ожидание: $ST_STAGE${ST_BAD:+ $ST_BAD}"
+                        fi
+                        ;;
+                    modules|modeswitch)
+                        fails=0
+                        transient_fails=$((transient_fails + 1))
+                        if [ "$transient_fails" -le 5 ]; then
+                            if [ "$problem" != "$last_problem" ]; then
+                                last_problem=$problem
+                                note "ожидание: $ST_STAGE${ST_BAD:+ $ST_BAD}"
+                            fi
+                        else
+                            [ -z "$ST_BAD" ] && ST_BAD="модем не переключился в рабочий режим"
+                            problem="$ST_STAGE|$ST_BAD"
+                            if [ "$problem" != "$last_problem" ]; then
+                                last_problem=$problem
+                                note "ошибка подъёма: $ST_STAGE $ST_BAD"
+                            fi
+                            fails=$((fails + 1))
+                            if [ "$fails" -ge 5 ]; then
+                                now=$(date +%s 2>/dev/null || echo 0)
+                                pause_until=$((now + 240))
+                                pause_wait_plug=0
+                                if ! em_modem_poll; then pause_wait_plug=1; fi
+                                fails=0
+                                note "пауза перед повтором 240с"
+                            fi
+                        fi
+                        ;;
+                    *)
+                        fails=$((fails + 1))
+                        transient_fails=0
+                        if [ "$problem" != "$last_problem" ]; then
+                            last_problem=$problem
+                            note "ошибка подъёма ($fails): $ST_STAGE $ST_BAD"
+                        fi
+                        if [ -n "$(guard_get blocked)" ]; then
+                            state_store
+                            return 0
+                        fi
+                        if [ "$fails" -ge 5 ]; then
+                            now=$(date +%s 2>/dev/null || echo 0)
+                            pause_until=$((now + 240))
+                            pause_wait_plug=0
+                            if ! em_modem_poll; then pause_wait_plug=1; fi
+                            fails=0
+                            note "пауза перед повтором 240с"
+                        fi
+                        ;;
+                esac
             fi
         fi
         state_store
         if [ -n "$ST_IFACE" ] && [ -n "$ST_ADDR" ]; then
-            em_pause 5
+            em_pause 3
         else
-            em_pause 12
+            em_pause 2
         fi
     done
     em_net_down
+    em_events_stop
     note "демон завершён по сигналу"
 }
 
 em_daemon_pids() {
-    ps -A -o PID,ARGS 2>/dev/null | awk '
-        $1 ~ /^[0-9]+$/ && $2 ~ /(^|\/)sh$/ && $3 ~ /(^|\/)evo-modem\.sh$/ && $4 == "daemon" { print $1 }'
+    # Не считаем дочерние subshell’ы демона (у них та же командная строка).
+    ps -A -o PID,PPID,ARGS 2>/dev/null | awk '
+        $1 ~ /^[0-9]+$/ && $3 ~ /(^|\/)sh$/ && $4 ~ /(^|\/)evo-modem\.sh$/ && $5 == "daemon" {
+            n++; pid[n] = $1; ppid[$1] = $2; cand[$1] = 1
+        }
+        END {
+            for (i = 1; i <= n; i++) if (!(ppid[pid[i]] in cand)) print pid[i]
+        }'
 }
 
 em_kill_daemons() {
@@ -2532,6 +2924,29 @@ case "$CMD" in
         state_store
         echo "MODEM_UP_FAIL stage=$ST_STAGE error=$ST_BAD" >&2
         exit 1 ;;
+    _key)
+        USB_VENDOR=${2:-}
+        USB_PRODUCT=${3:-}
+        USB_SERIAL=${4:-}
+        USB_MODEL=${5:-}
+        em_compute_modem_key
+        printf 'KEY_OK key=%s model=%s\n' "$MODEM_KEY" "$MODEM_MODEL"
+        exit 0 ;;
+    _cfgprofile)
+        MODEM_KEY=${2:-}
+        em_cfg_profile
+        printf 'CFG_OK mode=%s apn=%s user=%s pass_len=%s dial=%s type=%s\n' \
+            "$CFG_APN_MODE" "$CFG_APN" "$CFG_USER" "${#CFG_PASS}" "$CFG_DIAL" "$CFG_KIND"
+        exit 0 ;;
+    profile)
+        if em_profile_lookup "${2:-}" "${3:-}"; then
+            printf 'PROFILE_OK vid=%s pid=%s family=%s at_if=%s ppp_if=%s ignore_if=%s quirks=%s source=%s\n' \
+                "$PROFILE_VID" "$PROFILE_PID" "$PROFILE_FAMILY" "$PROFILE_AT_IF" "$PROFILE_PPP_IF" \
+                "$PROFILE_IGNORE_IF" "$PROFILE_QUIRKS" "$PROFILE_SOURCE"
+            exit 0
+        fi
+        echo "PROFILE_NONE vid=${2:-} pid=${3:-}"
+        exit 1 ;;
     status)
         cat "$STATE_PATH" 2>/dev/null || true ;;
     sms-list)
@@ -2579,7 +2994,7 @@ case "$CMD" in
             em_ussd_send "$codehex" || { echo "MODEM_ERR ussd-failed"; exit 1; }
         fi ;;
     *)
-        echo "usage: $0 daemon|stop|up|restart|status|sms-list|sms-send|ussd" >&2
+        echo "usage: $0 daemon|stop|up|restart|status|profile|sms-list|sms-send|ussd" >&2
         exit 2 ;;
 esac
 exit 0

@@ -63,6 +63,8 @@ data class ModemState(
     val registered: Boolean = false,
     val hasSim: Boolean = true,
     val mode: String = "",
+    val modemKey: String = "",
+    val modemModel: String = "",
     val error: String = "",
     val updated: Long = 0L
 ) {
@@ -103,7 +105,7 @@ data class ModemState(
         "ppp" -> "PPP"
         "qmi" -> "QMI"
         "mbim" -> "MBIM"
-        "modeswitch" -> "переключение режима"
+        "modeswitch", "boot" -> "переключение режима"
         "connected" -> "подключено"
         else -> raw
     }
@@ -152,6 +154,8 @@ object ModemStateParser {
             registered = b("registered"),
             hasSim = b("sim", true),
             mode = map["mode"].orEmpty(),
+            modemKey = map["modem_key"].orEmpty(),
+            modemModel = map["modem_model"].orEmpty(),
             error = map["error"].orEmpty(),
             updated = map["updated"]?.toLongOrNull() ?: 0L
         )

@@ -24,6 +24,31 @@ object ModemController {
     private val ensuring = AtomicBoolean(false)
     @Volatile private var lastEnsureAt = 0L
 
+
+    private fun isAdbDrop(t: Throwable): Boolean {
+        var c: Throwable? = t
+        while (c != null) {
+            val msg = c.message.orEmpty()
+            if (c is java.io.EOFException || c is java.net.SocketException ||
+                msg.contains("EOFException") || msg.contains("Connection reset") || msg.contains("Broken pipe")
+            ) return true
+            c = c.cause
+        }
+        return false
+    }
+
+    /** Кратковременный обрыв ADB-сеанса: один повтор после переподключения. */
+    private fun <T> withAdbRetry(app: Context, block: () -> T): T {
+        return try {
+            block()
+        } catch (t: Throwable) {
+            if (!isAdbDrop(t)) throw t
+            runCatching { Applier.adbReady(app, Deadline.after(5_000L)) }
+            Thread.sleep(250)
+            block()
+        }
+    }
+
     /** Запись конфига через push файла: пароль не попадает в argv shell. */
     private fun writeConfig(app: Context, settings: ModemSettings, deadline: Deadline) {
         val local = File(app.cacheDir, "modem.conf.${System.nanoTime()}")
@@ -31,14 +56,16 @@ object ModemController {
         var moved = false
         try {
             local.writeText(ModemStore.toConfigText(settings))
-            Applier.shell(app, "mkdir -p /data/local/tmp/evodeck/priv && chmod 700 /data/local/tmp/evodeck/priv", deadline)
-            val err = Applier.pushFile(app, local, remote, 600, deadline)
+            withAdbRetry(app) { Applier.shell(app, "mkdir -p /data/local/tmp/evodeck/priv && chmod 700 /data/local/tmp/evodeck/priv", deadline) }
+            val err = withAdbRetry(app) { Applier.pushFile(app, local, remote, 600, deadline) }
             if (err != null) throw IOException("запись конфига: $err")
-            val out = Applier.shell(
-                app,
-                "chmod 600 ${ModemStore.shellQuote(remote)} && mv -f ${ModemStore.shellQuote(remote)} ${ModemStore.shellQuote(ModemStore.CONFIG_PATH)} && rm -f /data/local/tmp/evodeck/run/modem.conf && echo EVOMOD_CONF_OK",
-                deadline
-            )
+            val out = withAdbRetry(app) {
+                Applier.shell(
+                    app,
+                    "chmod 600 ${ModemStore.shellQuote(remote)} && mv -f ${ModemStore.shellQuote(remote)} ${ModemStore.shellQuote(ModemStore.CONFIG_PATH)} && rm -f /data/local/tmp/evodeck/run/modem.conf && echo EVOMOD_CONF_OK",
+                    deadline
+                )
+            }
             if (!out.contains("EVOMOD_CONF_OK")) throw IOException("запись конфига: нет подтверждения")
             moved = true
         } finally {
@@ -47,6 +74,39 @@ object ModemController {
                 runCatching { Applier.shell(app, "rm -f ${ModemStore.shellQuote(remote)}", Deadline.after(2_000L)) }
             }
         }
+    }
+
+    /** Запись профиля конкретного модема через push: пароль не попадает в argv shell. */
+    private fun writeProfile(app: Context, key: String, settings: ModemSettings, deadline: Deadline) {
+        val path = ModemStore.profilePath(key) ?: return
+        val local = File(app.cacheDir, "modem-profile.${System.nanoTime()}")
+        val remote = "/data/local/tmp/evodeck/priv/modem-profiles/.profile.${System.nanoTime()}"
+        var moved = false
+        try {
+            local.writeText(ModemStore.toProfileText(settings))
+            withAdbRetry(app) { Applier.shell(app, "mkdir -p ${ModemStore.shellQuote(ModemStore.PROFILE_DIR)} && chmod 700 ${ModemStore.shellQuote(ModemStore.PROFILE_DIR)}", deadline) }
+            val err = withAdbRetry(app) { Applier.pushFile(app, local, remote, 600, deadline) }
+            if (err != null) throw IOException("запись профиля: $err")
+            val out = withAdbRetry(app) {
+                Applier.shell(
+                    app,
+                    "chmod 600 ${ModemStore.shellQuote(remote)} && mv -f ${ModemStore.shellQuote(remote)} ${ModemStore.shellQuote(path)} && echo EVOMOD_PROFILE_OK",
+                    deadline
+                )
+            }
+            if (!out.contains("EVOMOD_PROFILE_OK")) throw IOException("запись профиля: нет подтверждения")
+            moved = true
+        } finally {
+            local.delete()
+            if (!moved) {
+                runCatching { Applier.shell(app, "rm -f ${ModemStore.shellQuote(remote)}", Deadline.after(2_000L)) }
+            }
+        }
+    }
+
+    private fun removeProfileFile(app: Context, key: String, deadline: Deadline) {
+        val path = ModemStore.profilePath(key) ?: return
+        withAdbRetry(app) { Applier.shell(app, "rm -f ${ModemStore.shellQuote(path)}", deadline) }
     }
 
     private fun configEnabled(app: Context): Boolean? {
@@ -64,23 +124,23 @@ object ModemController {
         }
     }
 
-    /** Вызывается из Applier для тумблера `modem`. */
+    /** Вызывается из Applier для тумблера `modem`; профили модемов не трогает. */
     @Synchronized
     fun applyToggle(ctx: Context, on: Boolean, deadline: Deadline = Deadline.NONE): String {
         val app = ctx.applicationContext
         // UI/дашборд могли уже перезаписать f_modem: прежнее применённое значение берём из конфига.
         val prevEnabled = configEnabled(app) ?: !on
-        val prev = ModemStore.load(app).copy(enabled = prevEnabled)
+        val prev = ModemSettings(enabled = prevEnabled)
         val cur = prev.copy(enabled = on)
-        ModemStore.save(app, cur)
+        ModemStore.setEnabledPref(app, on)
         val dl = if (deadline.unlimited) Deadline.after(45_000L) else deadline
         return try {
             writeConfig(app, cur, dl)
-            val out = Applier.applyScript(app, APPLY_SCRIPT, dl, if (on) "on" else "off")
+            val out = withAdbRetry(app) { Applier.applyScript(app, APPLY_SCRIPT, dl, if (on) "on" else "off") }
             Journal.line("modem: ${if (on) "вкл" else "выкл"} — ${out.trim().lines().lastOrNull().orEmpty()}")
             out
         } catch (t: Throwable) {
-            runCatching { ModemStore.save(app, prev) }
+            runCatching { ModemStore.setEnabledPref(app, prevEnabled) }
             runCatching { writeConfig(app, prev, Deadline.after(8_000L)) }
             // «apply» сам выберет on/off по восстановленному enabled в конфиге.
             runCatching { Applier.applyScript(app, APPLY_SCRIPT, Deadline.after(15_000L), "apply") }
@@ -88,16 +148,19 @@ object ModemController {
         }
     }
 
-    /** Сохранить настройки и применить без перезагрузки ГУ. */
+    /** Сохранить настройки текущего модема и применить без перезагрузки ГУ. */
     @Synchronized
-    fun saveAndApply(ctx: Context, settings: ModemSettings): String {
+    fun saveAndApply(ctx: Context, key: String?, settings: ModemSettings): String {
         val app = ctx.applicationContext
         val s = settings.sanitized()
-        val prev = ModemStore.load(app)
+        val k = key.orEmpty()
+        val hadProfile = ModemStore.hasProfile(app, k)
+        val prev = ModemStore.load(app, k)
         val dl = Deadline.after(45_000L)
         return try {
-            ModemStore.save(app, s)
+            ModemStore.save(app, k, s)
             writeConfig(app, s, dl)
+            if (ModemStore.normalizeKey(k).isNotEmpty()) writeProfile(app, k, s, dl)
             // Явное сохранение настроек снимает защитную паузу аварийных загрузок модулей.
             runCatching { Applier.shell(app, "rm -f /data/local/tmp/evodeck/priv/modem.guard", dl) }
             // Выключенная функция — только сохранить параметры, обвязку не запускаем.
@@ -105,12 +168,21 @@ object ModemController {
                 Journal.line("modem: настройки сохранены (выключено)")
                 return "сохранено"
             }
-            val out = Applier.applyScript(app, APPLY_SCRIPT, dl, "restart")
+            val out = withAdbRetry(app) { Applier.applyScript(app, APPLY_SCRIPT, dl, "restart") }
             Journal.line("modem: настройки сохранены — ${out.trim().lines().lastOrNull().orEmpty()}")
             out
         } catch (t: Throwable) {
-            runCatching { ModemStore.save(app, prev) }
-            runCatching { writeConfig(app, prev, Deadline.after(8_000L)) }
+            val keyNonEmpty = ModemStore.normalizeKey(k).isNotEmpty()
+            if (hadProfile) {
+                runCatching { ModemStore.save(app, k, prev) }
+                runCatching { writeConfig(app, prev, Deadline.after(8_000L)) }
+                if (keyNonEmpty) runCatching { writeProfile(app, k, prev, Deadline.after(8_000L)) }
+            } else {
+                runCatching { ModemStore.clearProfile(app, k) }
+                runCatching { ModemStore.setEnabledPref(app, prev.enabled) }
+                runCatching { writeConfig(app, prev, Deadline.after(8_000L)) }
+                if (keyNonEmpty) runCatching { removeProfileFile(app, k, Deadline.after(8_000L)) }
+            }
             runCatching {
                 Applier.applyScript(app, APPLY_SCRIPT, Deadline.after(15_000L), if (prev.enabled) "apply" else "off")
             }
@@ -121,11 +193,9 @@ object ModemController {
     @Synchronized
     fun restart(ctx: Context): String {
         val app = ctx.applicationContext
-        val s = ModemStore.load(app)
-        if (!s.enabled) return "функция выключена"
+        if (!ModemStore.isEnabled(app)) return "функция выключена"
         val dl = Deadline.after(45_000L)
-        writeConfig(app, s, dl)
-        val out = Applier.applyScript(app, APPLY_SCRIPT, dl, "restart")
+        val out = withAdbRetry(app) { Applier.applyScript(app, APPLY_SCRIPT, dl, "restart") }
         Journal.line("modem: перезапуск — ${out.trim().lines().lastOrNull().orEmpty()}")
         return out
     }
@@ -145,7 +215,8 @@ object ModemController {
             Applier.shell(ctx.applicationContext, STATE_READ, Deadline.after(8_000L))
         } catch (t: Throwable) {
             val prev = lastState ?: ModemState(enabled = true)
-            return prev.copy(enabled = true, error = "нет связи с сервисом: ${t.message ?: t.javaClass.simpleName}")
+            val why = if (isAdbDrop(t)) "нет связи с ADB" else "нет связи с сервисом: ${t.message ?: t.javaClass.simpleName}"
+            return prev.copy(enabled = true, error = why)
         }
         if (raw.isBlank()) {
             val prev = lastState
@@ -169,7 +240,7 @@ object ModemController {
                 // Конфиг уже записан при включении/сохранении; здесь только проверяем демон и хук.
                 synchronized(ModemController) {
                     if (configEnabled(app) != true) {
-                        writeConfig(app, ModemStore.load(app), Deadline.after(15_000L))
+                        writeConfig(app, ModemSettings(enabled = ModemStore.isEnabled(app)), Deadline.after(15_000L))
                     }
                     Applier.applyScript(app, APPLY_SCRIPT, Deadline.after(45_000L), "apply")
                 }

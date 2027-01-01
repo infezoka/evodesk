@@ -80,7 +80,8 @@ class ModemSettingsActivity : ComponentActivity() {
 private fun ModemSettingsScreen(onBack: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
-    var settings by remember { mutableStateOf(ModemStore.load(ctx)) }
+    var activeKey by remember { mutableStateOf("") }
+    var settings by remember { mutableStateOf(ModemStore.load(ctx, null)) }
     var state by remember { mutableStateOf(ModemState(enabled = settings.enabled)) }
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
@@ -88,14 +89,36 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
 
     LaunchedEffect(Unit) {
         while (true) {
-            val s = withContext(Dispatchers.IO) { runCatching { ModemController.readState(ctx) }.getOrElse { state } }
-            state = s
             if (!busy) {
+                val s = withContext(Dispatchers.IO) { runCatching { ModemController.readState(ctx) }.getOrElse { state } }
+                state = s
                 val on = ModemStore.isEnabled(ctx)
-                if (settings.enabled != on) settings = settings.copy(enabled = on)
+                val transient = s.stage in setOf("search", "modules", "modeswitch", "boot", "mass")
+                val off = s.stage in setOf("disabled", "idle")
+                if (off) {
+                    activeKey = ""
+                    settings = ModemStore.load(ctx, null).copy(enabled = on)
+                } else if (s.modemKey.isNotBlank() && !transient && s.modemKey != activeKey) {
+                    activeKey = s.modemKey
+                    settings = ModemStore.load(ctx, s.modemKey).copy(enabled = on)
+                } else if (settings.enabled != on) {
+                    settings = settings.copy(enabled = on)
+                }
             }
-            delay(3000)
+            delay(1500)
         }
+    }
+
+    fun humanError(t: Throwable): String {
+        var c: Throwable? = t
+        while (c != null) {
+            val msg = c.message.orEmpty()
+            if (c is java.io.EOFException || c is java.net.SocketException ||
+                msg.contains("EOFException") || msg.contains("Connection reset") || msg.contains("Broken pipe")
+            ) return "связь с ADB оборвалась, повторите"
+            c = c.cause
+        }
+        return t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
     }
 
     fun humanNote(raw: String): String {
@@ -118,7 +141,7 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
                 val res = withContext(Dispatchers.IO) { runCatching { action() } }
                 res.onSuccess { note = humanNote(it) }
                     .onFailure {
-                        note = "ошибка: ${it.message ?: it.javaClass.simpleName}"
+                        note = "ошибка: ${humanError(it)}"
                         revert?.invoke()
                     }
             } finally {
@@ -126,6 +149,9 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
             }
         }
     }
+
+    val transientStage = state.stage in setOf("search", "modules", "modeswitch", "boot", "mass", "disabled", "idle")
+    val canEditProfile = activeKey.isNotBlank() && !transientStage
 
     Column(
         Modifier.fillMaxSize().background(EvoBgGradient)
@@ -157,7 +183,7 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
                             settings = settings.copy(enabled = !on)
                             ModemStore.setEnabledPref(ctx, !on)
                         }) {
-                            ModemStore.save(ctx, next)
+                            ModemStore.setEnabledPref(ctx, next.enabled)
                             ModemController.applyToggle(ctx, on)
                         }
                     },
@@ -165,6 +191,15 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
                 )
             }
             Spacer(Modifier.height(10.dp))
+            Text(
+                when {
+                    state.present && activeKey.isNotBlank() && state.modemModel.isNotBlank() -> "Модем: ${state.modemModel} · $activeKey"
+                    state.present && activeKey.isNotBlank() -> "Модем: $activeKey"
+                    else -> "Модем не подключён — настройки профиля задаются при подключении"
+                },
+                color = EvoMuted, fontSize = 12.sp
+            )
+            Spacer(Modifier.height(4.dp))
             Text(state.statusText(), color = statusColor(state), fontSize = 14.sp)
             Text(state.details(), color = EvoMuted, fontSize = 12.sp)
             if (state.error.isNotEmpty()) Text(state.error, color = EvoDanger, fontSize = 12.sp)
@@ -175,9 +210,15 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
         }
 
         Card(title = "Параметры APN") {
+            if (!canEditProfile) {
+                Text(
+                    "Для неизвестного модема используется режим «Автоматически». Подключите модем, чтобы задать и сохранить его личные настройки.",
+                    color = EvoMuted, fontSize = 12.sp
+                )
+            }
             Text("Режим APN", color = EvoMuted, fontSize = 12.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (m in ApnMode.entries) Choice(m.label, settings.apnMode == m, enabled = !busy) {
+                for (m in ApnMode.entries) Choice(m.label, settings.apnMode == m, enabled = !busy && canEditProfile) {
                     settings = settings.copy(apnMode = m)
                 }
             }
@@ -187,7 +228,7 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
                 value = settings.apn,
                 onValueChange = { settings = settings.copy(apn = it) },
                 label = { Text("APN") },
-                enabled = manual && !busy,
+                enabled = manual && !busy && canEditProfile,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -195,7 +236,7 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
                 value = settings.user,
                 onValueChange = { settings = settings.copy(user = it) },
                 label = { Text("Логин") },
-                enabled = manual && !busy,
+                enabled = manual && !busy && canEditProfile,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -203,7 +244,7 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
                 value = settings.pass,
                 onValueChange = { settings = settings.copy(pass = it) },
                 label = { Text("Пароль") },
-                enabled = manual && !busy,
+                enabled = manual && !busy && canEditProfile,
                 singleLine = true,
                 visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -216,7 +257,7 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
                 value = settings.dial,
                 onValueChange = { settings = settings.copy(dial = it) },
                 label = { Text("Номер дозвона") },
-                enabled = !busy,
+                enabled = !busy && canEditProfile,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -224,7 +265,7 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
 
         Card(title = "Тип модема") {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (t in ModemType.entries) Choice(t.label, settings.type == t, enabled = !busy) {
+                for (t in ModemType.entries) Choice(t.label, settings.type == t, enabled = !busy && canEditProfile) {
                     settings = settings.copy(type = t)
                 }
             }
@@ -235,12 +276,13 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
         }
 
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            TextButton(enabled = !busy, onClick = {
+            TextButton(enabled = !busy && canEditProfile, onClick = {
                 val snap = settings
+                val key = activeKey
                 apply {
                     val enabledNow = ModemStore.isEnabled(ctx)
                     val saved = snap.copy(enabled = enabledNow)
-                    ModemController.saveAndApply(ctx, saved)
+                    ModemController.saveAndApply(ctx, key, saved)
                 }
             }) { Text("Сохранить", color = EvoAccent, fontWeight = FontWeight.SemiBold) }
             if (note.isNotEmpty()) Text(note, color = EvoMuted, fontSize = 12.sp)

@@ -52,8 +52,15 @@ if [ "$CMD" = "restart" ] && [ "$(conf_enabled)" != "1" ]; then
 fi
 
 daemon_pids() {
-    ps -A -o PID,ARGS 2>/dev/null | awk '
-        $1 ~ /^[0-9]+$/ && $2 ~ /(^|\/)sh$/ && $3 ~ /(^|\/)evo-modem\.sh$/ && $4 == "daemon" { print $1 }'
+    # Дочерние subshell’ы наследуют ту же командную строку, что и демон;
+    # оставляем только корневые процессы, иначе они выглядят как дубликаты.
+    ps -A -o PID,PPID,ARGS 2>/dev/null | awk '
+        $1 ~ /^[0-9]+$/ && $3 ~ /(^|\/)sh$/ && $4 ~ /(^|\/)evo-modem\.sh$/ && $5 == "daemon" {
+            n++; pid[n] = $1; ppid[$1] = $2; cand[$1] = 1
+        }
+        END {
+            for (i = 1; i <= n; i++) if (!(ppid[pid[i]] in cand)) print pid[i]
+        }'
 }
 daemon_pid() {
     _pids=$(daemon_pids)
@@ -106,6 +113,13 @@ write_disabled_state() {
         printf '%s\n' 'registered=0'
         printf '%s\n' 'sim=1'
         printf '%s\n' 'mode='
+        printf '%s\n' 'at_port='
+        printf '%s\n' 'cdc='
+        printf '%s\n' 'qmi_net='
+        printf '%s\n' 'modem_key='
+        printf '%s\n' 'modem_model='
+        printf '%s\n' 'vid='
+        printf '%s\n' 'pid='
         printf '%s\n' 'error='
         printf 'updated=%s\n' "$(date +%s 2>/dev/null || echo 0)"
     } > "$_t" 2>/dev/null && chmod 644 "$_t" 2>/dev/null && mv -f "$_t" "$STATE" 2>/dev/null

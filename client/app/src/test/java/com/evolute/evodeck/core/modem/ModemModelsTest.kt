@@ -101,10 +101,35 @@ class ModemModelsTest {
         assertEquals("p\"a\\s s", quoted.pass)
         assertEquals("*99#", s.dial)
         val text = ModemStore.toConfigText(s)
-        assertTrue(text.contains("enabled=1"))
-        assertTrue(text.contains("apn_mode=manual"))
-        assertTrue(text.contains("apn=internet"))
-        assertTrue(text.contains("type=qmi"))
+        assertEquals("enabled=1\n", text)
+        val profile = ModemStore.toProfileText(s)
+        assertTrue(profile.contains("apn_mode=manual"))
+        assertTrue(profile.contains("apn=internet"))
+        assertTrue(profile.contains("user=u"))
+        assertTrue(profile.contains("pass=p"))
+        assertTrue(profile.contains("type=qmi"))
+        assertEquals("12d1_1001_ab12cd34", ModemStore.normalizeKey("12d1:1001:ab12cd34"))
+        assertEquals("/data/local/tmp/evodeck/priv/modem-profiles/12d1_1001_ab12cd34.conf",
+            ModemStore.profilePath("12d1:1001:ab12cd34"))
+        assertNull(ModemStore.profilePath(""))
+        assertEquals("a_b", ModemStore.normalizeKey("a/b"))
+        assertEquals(".._", ModemStore.normalizeKey("../"))
+        val dot = ModemStore.profilePath("..")
+        assertTrue(dot != null && dot.startsWith(ModemStore.PROFILE_DIR + "/"))
+        assertFalse(dot!!.contains("/../"))
+    }
+
+    @Test
+    fun stateParsesModemIdentity() {
+        val st = ModemStateParser.parse("""
+            enabled=1
+            present=1
+            stage=connected
+            modem_key=12d1_1001_ab12cd34
+            modem_model=HUAWEI Mobile
+        """.trimIndent())
+        assertEquals("12d1_1001_ab12cd34", st.modemKey)
+        assertEquals("HUAWEI Mobile", st.modemModel)
     }
 
     @Test
