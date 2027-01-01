@@ -897,7 +897,7 @@ static void free_ids(JNIEnv *env, struct ids *I) {
     memset(I, 0, sizeof(*I));
 }
 
-/* Скрывает/возвращает корневую карточку media.listen 240x232 (как gt_coverhook.c):
+/* Скрывает/возвращает корневую карточку media.listen 240x232:
  * alpha=0/1 без изменения visibility и логики процесса. */
 static void apply_hide(JNIEnv *env, int hide) {
     if ((*env)->PushLocalFrame(env, 32) != 0) return;

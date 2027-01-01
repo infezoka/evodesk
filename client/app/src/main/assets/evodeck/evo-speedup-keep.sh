@@ -76,7 +76,6 @@ APPDIR=/data/user_de/0/$PKG
 PREFS=$APPDIR/shared_prefs/maps_speedup.xml
 GLOBAL=/data/system/users/0/settings_global.xml
 LOGS=/data/local/tmp/evodeck/logs
-RUN=/data/local/tmp/evodeck/run
 LOG=$LOGS/speedup-keep.log
 LOG_MAX=65536
 # Рядом с prefs: rename атомарен только внутри одной ФС.
@@ -108,7 +107,6 @@ START=$(uptime_s)
 in_budget() { [ "$START" = 0 ] || [ $(( $(uptime_s) - START )) -lt "$BUDGET" ]; }
 
 log() {
-    [ -f "$RUN/script-log.on" ] || return 0
     if [ ! -d "$LOGS" ]; then mkdir -p "$LOGS" 2>/dev/null; chmod 777 "$LOGS" 2>/dev/null; fi
     _sz=$(wc -c < "$LOG" 2>/dev/null)
     case "$_sz" in ''|*[!0-9]*) _sz=0 ;; esac

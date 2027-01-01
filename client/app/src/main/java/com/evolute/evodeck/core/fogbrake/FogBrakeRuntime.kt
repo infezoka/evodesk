@@ -100,7 +100,7 @@ object FogBrakeRuntime {
     fun holdFeed(ctx: Context, on: Boolean) {
         val app = ctx.applicationContext
         if (on) VehicleGateway.start(app, owner = FEED_OWNER)
-        else VehicleGateway.stop(FEED_OWNER)
+        else if (VehicleGateway.holds(FEED_OWNER)) VehicleGateway.stop(FEED_OWNER)
     }
 
     @Synchronized
