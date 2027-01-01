@@ -85,8 +85,6 @@ class ClusterActivity : ComponentActivity() {
             if (!began) {
                 if (!ClusterSafety.begin(this@ClusterActivity)) { finish(); return }
                 began = true
-                ClusterOverlayService.sessionOpen = true
-                sessionOpen = true
                 VehicleGateway.start(this@ClusterActivity, owner = VEHICLE_OWNER)
                 vehicleHeld = true
             }
@@ -137,6 +135,10 @@ class ClusterActivity : ComponentActivity() {
             finish()
             return
         }
+        // Ставим сразу синхронно: до привязки к сторожу restoreFromUi не должен успеть
+        // поднять слой поверх ещё не начатой сессии превью.
+        ClusterOverlayService.sessionOpen = true
+        sessionOpen = true
         previewArg = preview
         ClusterSafety.setTarget(this, packageName)
         guardStarted = true
