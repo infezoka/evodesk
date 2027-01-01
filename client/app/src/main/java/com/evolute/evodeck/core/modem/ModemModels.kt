@@ -39,13 +39,14 @@ data class ModemSettings(
     /** Значения, попадающие в конфиг-файл, не должны ломать построчный формат. */
     fun sanitized(): ModemSettings = copy(
         apn = clean(apn).take(120),
-        user = clean(user).take(120),
-        pass = clean(pass).take(120),
+        user = line(user).take(120),
+        pass = line(pass).take(120),
         dial = clean(dial).take(40).ifEmpty { "*99#" }
     )
 
-    private fun clean(s: String) = s.replace("\r", "").replace("\n", "")
-        .replace("\"", "").replace("\\", "").trim()
+    private fun line(s: String) = s.replace("\r", "").replace("\n", "")
+
+    private fun clean(s: String) = line(s).replace("\"", "").replace("\\", "").trim()
 }
 
 data class ModemState(
@@ -76,7 +77,7 @@ data class ModemState(
     /** Краткий статус для карточки/экрана. */
     fun statusText(): String = when {
         !enabled -> "выкл"
-        !present -> error.ifEmpty { if (stage.isNotEmpty() && stage != "idle") "поиск модема" else "модем не найден" }
+        !present -> error.ifEmpty { if (stage.isNotEmpty() && stage != "idle" && stage != "disabled") "поиск модема" else "модем не найден" }
         !hasSim -> error.ifEmpty { "нет SIM" }
         !registered -> error.ifEmpty { "нет сети" }
         error.isNotEmpty() -> error
@@ -85,7 +86,26 @@ data class ModemState(
             if (typeText.isNotEmpty()) append(": ").append(typeText)
             append(", ").append(bars).append("/5")
         }
-        else -> if (stage.isNotEmpty()) stage else "подключение"
+        else -> stageLabel(stage).ifEmpty { "подключение" }
+    }
+
+    fun stageLabel(raw: String): String = when (raw.trim().lowercase()) {
+        "disabled" -> "выкл"
+        "idle" -> ""
+        "search" -> "поиск модема"
+        "modules" -> "загрузка модулей"
+        "at-port" -> "поиск AT-порта"
+        "sim" -> "проверка SIM"
+        "registration" -> "регистрация в сети"
+        "dhcp" -> "получение адреса"
+        "check" -> "проверка интернета"
+        "dial" -> "дозвон"
+        "ppp" -> "PPP"
+        "qmi" -> "QMI"
+        "mbim" -> "MBIM"
+        "modeswitch" -> "переключение режима"
+        "connected" -> "подключено"
+        else -> raw
     }
 
     fun details(): String = buildList {
@@ -96,7 +116,7 @@ data class ModemState(
         if (operator.isNotEmpty()) add("оператор: $operator")
         if (typeText.isNotEmpty()) add("сеть: $typeText")
         if (present) add("сигнал: $bars/5")
-        if (stage.isNotEmpty()) add("этап: $stage")
+        stageLabel(stage).takeIf { it.isNotEmpty() }?.let { add("этап: $it") }
         if (error.isNotEmpty()) add("ошибка: $error")
     }.joinToString(" · ").ifEmpty { "нет данных" }
 }
@@ -139,10 +159,11 @@ object ModemStateParser {
 
     fun normalizeNetType(raw: String?): String {
         val s = raw?.trim()?.uppercase().orEmpty()
+        if (s.isEmpty()) return ""
+        val token5g = Regex("(^|[^A-Z0-9])(NR|5G)([^A-Z0-9]|$)").containsMatchIn(s)
         return when {
-            s.isEmpty() -> ""
-            s.contains("LTE") || s.contains("4G") || s == "E-UTRAN" -> "LTE"
-            s.contains("NR") || s.contains("5G") -> "5G"
+            s.contains("LTE") || s.contains("4G") || s.contains("E-UTRAN") -> "LTE"
+            token5g -> "5G"
             s.contains("3G") || s.contains("UMTS") || s.contains("HSPA") || s.contains("UTRAN") -> "3G"
             s.contains("2G") || s.contains("GSM") || s.contains("GPRS") || s.contains("EDGE") || s.contains("GERAN") -> "2G"
             else -> s.take(8)
@@ -179,8 +200,11 @@ object ModemStateParser {
     fun parseRegistered(raw: String): Boolean =
         Regex("""\+C(?:E|G)?REG:\s*(?:\d+\s*,\s*)?(\d+)""").findAll(raw).any { it.groupValues[1] == "1" || it.groupValues[1] == "5" }
 
-    fun parseSimReady(raw: String): Boolean =
-        raw.contains("READY", ignoreCase = true) && !raw.contains("SIM PIN", ignoreCase = true) && !raw.contains("ERROR", ignoreCase = true)
+    fun parseSimReady(raw: String): Boolean {
+        val upper = raw.uppercase()
+        if (upper.contains("ERROR") || upper.contains("SIM PIN") || upper.contains("NOT READY")) return false
+        return Regex("""\+CPIN:\s*READY\b""").containsMatchIn(upper)
+    }
 
     /** Тип сети из `+COPS: 0,0,"MTS",7` (AcT) или строки Web API. */
     fun parseCops(raw: String): String {
@@ -218,22 +242,35 @@ object ModemAtCodec {
         return String(bytes, Charsets.UTF_16BE)
     }
 
-    /** Текст из кавычек: UCS2-hex или обычный текст. */
-    fun decodeQuoted(raw: String): String = decodeText(raw.trim().trim('"'))
+    /** Текст из кавычек; ucs2=true — поле гарантированно UCS2-hex (AT CSCS="UCS2"). */
+    fun decodeQuoted(raw: String, ucs2: Boolean = false): String =
+        decodeText(raw.trim().trim('"'), ucs2)
 
     /** Тело SMS: без снятия кавычек, чтобы текст в кавычках не терял их. */
-    private fun decodeText(s: String): String {
+    private fun decodeText(s: String, ucs2: Boolean = false): String {
         if (s.isEmpty()) return ""
-        val isHex = s.length >= 4 && s.length % 4 == 0 && s.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
-        if (!isHex) return s
+        val looksHex = s.length >= 4 && s.length % 4 == 0 && s.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+        if (!ucs2 || !looksHex) return s
         val decoded = fromUcs2Hex(s)
         if (decoded.isEmpty()) return s
-        fun plausible(c: Char): Boolean {
-            val u = c.code
-            return c == '\n' || c == '\r' || c == '\t' ||
-                u in 0x20..0x7E || u in 0xA0..0x4FF
+        if (validUnicode(decoded) && decoded != s) return decoded
+        return s
+    }
+
+    private fun validUnicode(s: String): Boolean {
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            if (c.isHighSurrogate()) {
+                if (i + 1 >= s.length || !s[i + 1].isLowSurrogate()) return false
+                i += 2
+                continue
+            }
+            if (c.isLowSurrogate()) return false
+            if (c.isISOControl() && c != '\n' && c != '\r' && c != '\t') return false
+            i++
         }
-        return if (decoded.all(::plausible) && decoded != s) decoded else s
+        return true
     }
 
     /**
@@ -251,7 +288,7 @@ object ModemAtCodec {
                 val parts = splitCsv(line.substringAfter(':').trim())
                 val index = parts.getOrNull(0)?.trim()?.toIntOrNull() ?: -1
                 val stat = parts.getOrNull(1)?.trim()?.trim('"').orEmpty()
-                val sender = decodeQuoted(parts.getOrNull(2).orEmpty())
+                val sender = decodeQuoted(parts.getOrNull(2).orEmpty(), true)
                 val date = parts.getOrNull(4)?.trim()?.trim('"').orEmpty()
                 val body = buildString {
                     var j = i + 1
@@ -261,7 +298,7 @@ object ModemAtCodec {
                     }
                     i = j - 1
                 }
-                val text = decodeBody(body)
+                val text = decodeBody(body, true)
                 out += ModemSmsMessage(
                     index = index,
                     sender = sender,
@@ -276,7 +313,7 @@ object ModemAtCodec {
         return out
     }
 
-    private fun decodeBody(body: String): String = decodeText(body.trim())
+    private fun decodeBody(body: String, ucs2: Boolean): String = decodeText(body.trim(), ucs2)
 
     private fun splitCsv(s: String): List<String> {
         val out = ArrayList<String>()
@@ -297,7 +334,7 @@ object ModemAtCodec {
     fun parseUssd(raw: String): String? {
         val m = Regex("\\+CUSD:\\s*(\\d+)\\s*,\\s*\"([^\"]*)\"", RegexOption.DOT_MATCHES_ALL).find(raw) ?: return null
         if (m.groupValues[1] != "0") return null
-        return decodeQuoted(m.groupValues[2])
+        return decodeQuoted(m.groupValues[2], true)
     }
 
     /** Простой разбор XML ответа HiLink SMS (телефон/содержимое/дата). */

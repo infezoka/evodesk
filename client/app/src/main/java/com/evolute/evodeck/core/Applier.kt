@@ -2,6 +2,7 @@ package com.evolute.evodeck.core
 
 import android.content.Context
 import com.evolute.evodeck.feature.Feature
+import java.io.File
 import java.io.IOException
 
 /** Общее место применения фичи — используют и дашборд, и внешний API. */
@@ -25,6 +26,10 @@ object Applier {
     /** Root-shell без прямого AdbShell в UI. */
     fun shell(ctx: Context, cmd: String, deadline: Deadline = Deadline.NONE): String =
         client(ctx).shell(deadline, cmd)
+
+    /** Передать файл на устройство под root без передачи содержимого в argv shell. */
+    fun pushFile(ctx: Context, local: File, remote: String, mode: Int, deadline: Deadline = Deadline.NONE): String? =
+        client(ctx).ensureAdb(deadline).pushError(local, remote, mode)
 
     /** Проверка, что root-ADB поднимается (preflight). */
     fun adbReady(ctx: Context, deadline: Deadline = Deadline.NONE): Boolean = runCatching {

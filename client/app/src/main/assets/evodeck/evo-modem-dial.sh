@@ -2,8 +2,10 @@
 # evo-modem-dial.sh — pppd connect helper for EvoDeck (stdin/stdout = modem port).
 set -u
 
-subscriber_apn="${EVODECK_APN:-internet}"
-dial_string="${EVODECK_DIALED:-*99#}"
+subscriber_apn=$(printf '%s' "${EVODECK_APN:-internet}" | tr -d '"\\\r\n;')
+dial_string=$(printf '%s' "${EVODECK_DIALED:-*99#}" | tr -d '"\\\r\n;')
+[ -n "$subscriber_apn" ] || subscriber_apn=internet
+[ -n "$dial_string" ] || dial_string='*99#' 
 
 send_line() {
     printf '%s\r' "$1"
@@ -23,6 +25,8 @@ $one_line"
                 *OK*|*CONNECT*|*ERROR*|*BUSY*|*"NO CARRIER"*|*"NO DIALTONE"*) return 0 ;;
             esac
         else
+            rc=$?
+            [ "$rc" -gt 1 ] || sleep 0.2 2>/dev/null || sleep 1
             spent=$((spent + 1))
         fi
     done
@@ -74,18 +78,31 @@ dialog_script() {
     return 0
 }
 
-if ! dialog_step 'AT' 'OK'; then
-    sleep 1
+if ! dialog_step 'AT' 'OK' 3 2; then
+    sleep 1.5
     printf '+++'
-    sleep 1
+    sleep 1.5
     gather_reply 4 || true
-    dialog_step 'ATH' 'OK' || true
-    dialog_step 'AT' 'OK' || exit 20
+    dialog_step 'ATH' 'OK' 3 2 || true
+    dialog_step 'AT' 'OK' 3 3 || exit 20
 fi
 
-dialog_script \
-    'ATZ' 'OK' \
-    'ATE0' 'OK' \
-    "AT+CGDCONT=1,\"IP\",\"$subscriber_apn\"" 'OK' || exit 21
+# ATZ/ATE0 поддерживаются не всеми прошивками (ZXIC отвечает CME ERROR на ATZ);
+# они необязательны — важно лишь принять APN и получить CONNECT.
+dialog_step 'ATZ' 'OK' || true
+dialog_step 'ATE0' 'OK' || true
+if ! dialog_step "AT+CGDCONT=1,\"IP\",\"$subscriber_apn\"" 'OK'; then
+    # На ZXIC при уже активном PDP контексте смена профиля запрещена
+    # (CME ERROR: operation not allowed); дозвон при этом возможен с текущим.
+    reply_upper=$(printf '%s' "$REPLY" | tr 'a-z' 'A-Z')
+    case "$reply_upper" in
+        *"OPERATION NOT ALLOWED"*|*"LAST PDN"*) ;;
+        *) exit 21 ;;
+    esac
+fi
+# Встроенный авто-дозвон модема мог заранее активировать PDP-контекст;
+# для PPP-дозвона снимаем его, ошибку игнорируем (не все прошивки поддерживают).
+send_line 'AT+CGACT=0,1'
+gather_reply 4 || true
 dialog_step "ATD$dial_string" 'CONNECT' 35 1 || exit 22
 exit 0

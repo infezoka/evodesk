@@ -3,6 +3,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -25,12 +26,12 @@ import java.util.List;
  */
 final class EvoModemBar {
     private static final String STATE_FILE = "/data/local/tmp/evodeck/modem.state";
-    private static final long READ_INTERVAL_MS = 400L;
+    private static final long READ_INTERVAL_MS = 800L;
 
     private static View indicator;
     private static String lastRaw = null;
     private static long lastMod = -1L;
-    private static long lastReadAt = 0L;
+    private static long lastReadAt = -10000L;
     private static long lastAttachAt = 0L;
     private static long lastSlotAt = 0L;
     private static float slotCenterX = -1f;
@@ -44,7 +45,7 @@ final class EvoModemBar {
 
     static void apply() {
         try {
-            long now = System.currentTimeMillis();
+            long now = SystemClock.elapsedRealtime();
             if (now - lastReadAt >= READ_INTERVAL_MS) {
                 lastReadAt = now;
                 String raw = readFile();
@@ -55,6 +56,7 @@ final class EvoModemBar {
                 }
             }
             if (!enabled) {
+                if (indicator != null && !indicator.isAttachedToWindow()) clearIndicator();
                 hide();
                 return;
             }
@@ -136,12 +138,24 @@ final class EvoModemBar {
         }
     }
 
+    private static void clearIndicator() {
+        if (indicator != null) {
+            if (indicator.getParent() instanceof ViewGroup) {
+                try { ((ViewGroup) indicator.getParent()).removeView(indicator); } catch (Throwable ignored) { }
+            }
+            indicator = null;
+        }
+    }
+
     private static void attachIfNeeded() {
+        if (indicator != null && !indicator.isAttachedToWindow()) {
+            clearIndicator();
+        }
         if (indicator != null && indicator.getParent() != null) {
             updatePosition();
             return;
         }
-        long now = System.currentTimeMillis();
+        long now = SystemClock.elapsedRealtime();
         if (now - lastAttachAt < 1000L) return;
         lastAttachAt = now;
         try {
@@ -196,16 +210,20 @@ final class EvoModemBar {
         int ph = parent.getHeight();
         if (pw <= 0 || ph <= 0) return;
         float d = indicator.getResources().getDisplayMetrics().density;
-        long now = System.currentTimeMillis();
+        long now = SystemClock.elapsedRealtime();
         if (slotCenterX < 0f || now - lastSlotAt >= 2000L) {
             lastSlotAt = now;
             float c = findSlotCenter(parent);
             if (c > 0f) slotCenterX = c;
         }
         float center = slotCenterX > 0f ? slotCenterX : pw * 0.695f;
-        float x = center - indicator.getWidth() / 2f;
-        indicator.setX(Math.max(0f, Math.min(pw - indicator.getWidth(), x)));
-        indicator.setY(Math.max(0f, (ph - indicator.getHeight()) / 2f));
+        int iw = indicator.getWidth();
+        int ih = indicator.getHeight();
+        if (iw <= 0) iw = Math.round(62f * d);
+        if (ih <= 0) ih = Math.round(34f * d);
+        float x = center - iw / 2f;
+        indicator.setX(Math.max(0f, Math.min(pw - iw, x)));
+        indicator.setY(Math.max(0f, (ph - ih) / 2f));
     }
 
     private static final class Box {

@@ -10,7 +10,10 @@ TAG=evo-modem
 LOG=$LOGS/modem-apply.log
 STATUS=$DIR/status-modem
 TMP_STATUS=$RUN/modem-status
-CONF=$RUN/modem.conf
+PRIV_DIR=$HOLDS/evomod
+mkdir -p "$PRIV_DIR" 2>/dev/null; chmod 700 "$PRIV_DIR" 2>/dev/null || true
+CONF=/data/local/tmp/evodeck/priv/modem.conf
+OLD_CONF=$RUN/modem.conf
 DAEMON=$DIR/evo-modem.sh
 STATE=/data/local/tmp/evodeck/modem.state
 
@@ -22,6 +25,14 @@ case "$CMD" in
 esac
 evo_killed
 evo_log_init
+mkdir -p /data/local/tmp/evodeck/priv 2>/dev/null; chmod 700 /data/local/tmp/evodeck/priv 2>/dev/null || true
+if [ ! -r "$CONF" ] && [ -r "$OLD_CONF" ]; then
+    _ctmp="${CONF}.migrate.$$"
+    if cp "$OLD_CONF" "$_ctmp" 2>/dev/null && chmod 600 "$_ctmp" 2>/dev/null; then
+        mv -f "$_ctmp" "$CONF" 2>/dev/null && rm -f "$OLD_CONF" 2>/dev/null || true
+    fi
+    rm -f "$_ctmp" 2>/dev/null || true
+fi
 
 conf_enabled() {
     _e=0
@@ -60,7 +71,7 @@ daemon_pid() {
 daemon_stop_all() {
     _pids=$(daemon_pids)
     if [ -n "$_pids" ]; then
-        for _p in $_pids; do kill "$_p" 2>/dev/null || true; done
+        for _p in $_pids; do kill -TERM -- "-$_p" 2>/dev/null || kill "$_p" 2>/dev/null || true; done
         _tries=0
         while [ "$_tries" -lt 50 ]; do
             _alive=
@@ -69,9 +80,12 @@ daemon_stop_all() {
             sleep 0.2 2>/dev/null || sleep 1
             _tries=$((_tries + 1))
         done
-        for _p in $_pids; do [ -d "/proc/$_p" ] && kill -9 "$_p" 2>/dev/null || true; done
+        for _p in $_pids; do
+            [ -d "/proc/$_p" ] && { kill -9 -- "-$_p" 2>/dev/null || kill -9 "$_p" 2>/dev/null || true; }
+        done
     fi
     rm -f /dev/evodeck/modem.pid 2>/dev/null || true
+    rm -rf /dev/evodeck/modem.daemon.lock 2>/dev/null || true
 }
 
 write_disabled_state() {
@@ -101,7 +115,7 @@ write_disabled_state() {
 if [ "$CMD" != "off" ] && { [ "$ORIG" = "on" ] || [ "$ORIG" = "restart" ]; }; then
     # Явное действие пользователя (не автоматический apply хранителя) сбрасывает
     # защитный протокол аварийных загрузок модулей.
-    rm -f "$RUN/modem.guard" 2>/dev/null
+    rm -f /data/local/tmp/evodeck/priv/modem.guard "$RUN/modem.guard" 2>/dev/null || true
 fi
 
 if [ "$CMD" = "off" ]; then
@@ -119,7 +133,7 @@ fi
 if [ "$CMD" = "restart" ]; then
     daemon_stop_all
     if [ -f "$DAEMON" ]; then
-        sh "$DAEMON" stop >/dev/null 2>&1
+        EVOMOD_STOP_QUIET=1 sh "$DAEMON" stop >/dev/null 2>&1
     fi
 fi
 
@@ -172,6 +186,7 @@ if [ -z "${P:-}" ]; then
     fi
 fi
 if [ -z "${P:-}" ]; then
+    write_disabled_state
     evo_put off "$STATUS" "$TMP_STATUS"
     evo_log "daemon start failed"
     echo "APPLY_FAIL $TAG daemon"

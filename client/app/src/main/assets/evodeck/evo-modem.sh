@@ -9,14 +9,18 @@ APP_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 TAG=evo-modem
 LOG_PATH=$LOGS/modem.log
-CONF_PATH=$RUN/modem.conf
 STATE_PATH=/data/local/tmp/evodeck/modem.state
-LOCK_PATH=$HOLDS/modem-at.lock
-PORT_CACHE=/dev/evodeck/modem.atport
-PPP_TRACE=/dev/evodeck/modem-ppp.log
-DNS_RECORD=/dev/evodeck/modem.dns
-GUARD_PATH=$RUN/modem.guard
-PPP_OPTS=/dev/evodeck/modem.ppp.options
+PRIV_DIR=$HOLDS/evomod
+mkdir -p "$PRIV_DIR" 2>/dev/null; chmod 700 "$PRIV_DIR" 2>/dev/null || true
+LOCK_PATH=$PRIV_DIR/modem-at.lock
+PORT_CACHE=$PRIV_DIR/modem.atport
+PPP_TRACE=$PRIV_DIR/modem-ppp.log
+DNS_RECORD=$PRIV_DIR/modem.dns
+GUARD_PATH=/data/local/tmp/evodeck/priv/modem.guard
+PPP_OPTS=$PRIV_DIR/modem.ppp.options
+MODESWITCH_DIR=$PRIV_DIR/modeswitch.d
+CONF_PATH=/data/local/tmp/evodeck/priv/modem.conf
+OLD_CONF_PATH=$RUN/modem.conf
 
 PROBE_ADDR=${EVOMOD_PROBE_ADDR:-1.1.1.1}
 PROBE_URL=${EVOMOD_PROBE_URL:-http://1.1.1.1}
@@ -52,6 +56,7 @@ ST_SIM=1
 ST_MODE=
 ST_BAD=
 ST_ATPORT=
+ZTE_WEB_ERR=
 
 USB_NODE=
 USB_VENDOR=
@@ -85,8 +90,18 @@ cfg_load() {
     CFG_PASS=
     CFG_DIAL=*99#
     CFG_KIND=auto
+    mkdir -p /data/local/tmp/evodeck/priv 2>/dev/null; chmod 700 /data/local/tmp/evodeck/priv 2>/dev/null || true
+    if [ ! -r "$CONF_PATH" ] && [ -r "$OLD_CONF_PATH" ]; then
+        _ctmp="${CONF_PATH}.migrate.$$"
+        if cp "$OLD_CONF_PATH" "$_ctmp" 2>/dev/null && chmod 600 "$_ctmp" 2>/dev/null; then
+            mv -f "$_ctmp" "$CONF_PATH" 2>/dev/null && rm -f "$OLD_CONF_PATH" 2>/dev/null || true
+        fi
+        rm -f "$_ctmp" 2>/dev/null || true
+    fi
     [ -r "$CONF_PATH" ] || return 0
-    while IFS='=' read -r key val; do
+    while IFS='=' read -r key val || [ -n "${key:-}" ]; do
+        key=$(printf '%s' "${key:-}" | tr -d '\r')
+        val=$(printf '%s' "${val:-}" | tr -d '\r')
         case "$key" in
             enabled) CFG_ENABLED=$val ;;
             apn_mode) CFG_APN_MODE=$val ;;
@@ -97,13 +112,16 @@ cfg_load() {
             type) [ -n "$val" ] && CFG_KIND=$val ;;
         esac
     done < "$CONF_PATH"
+    CFG_ENABLED=$(printf '%s' "$CFG_ENABLED" | tr -cd '01')
+    [ -n "$CFG_ENABLED" ] || CFG_ENABLED=0
     [ "$CFG_APN_MODE" = "manual" ] || CFG_APN=${EVOMOD_DEFAULT_APN:-internet}
     [ -n "$CFG_APN" ] || CFG_APN=internet
     [ -n "$CFG_DIAL" ] || CFG_DIAL='*99#'
     CFG_APN=$(printf '%s' "$CFG_APN" | tr -d '"\r\n;')
     CFG_DIAL=$(printf '%s' "$CFG_DIAL" | tr -d '"\r\n;')
-    CFG_USER=$(printf '%s' "$CFG_USER" | tr -d '\r\n"')
-    CFG_PASS=$(printf '%s' "$CFG_PASS" | tr -d '\r\n"')
+    CFG_USER=$(printf '%s' "$CFG_USER" | tr -d '\r\n')
+    CFG_PASS=$(printf '%s' "$CFG_PASS" | tr -d '\r\n')
+    case "$CFG_KIND" in ncm|rndis) CFG_KIND=net ;; esac
 }
 
 state_store() {
@@ -150,16 +168,25 @@ em_lock() {
         wait_n=0
         while ! mkdir "$lock_dir" 2>/dev/null; do
             owner=$(cat "$lock_dir/pid" 2>/dev/null || true)
+            if [ -z "$owner" ]; then
+                rec=0
+                while [ "$rec" -lt 5 ] && [ -z "$owner" ]; do
+                    sleep 0.1 2>/dev/null || sleep 1
+                    owner=$(cat "$lock_dir/pid" 2>/dev/null || true)
+                    rec=$((rec + 1))
+                done
+            fi
             if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
-                rm -f "$lock_dir/pid" 2>/dev/null || true
-                rmdir "$lock_dir" 2>/dev/null || true
+                stale_dir="${lock_dir}.stale.$$"
+                if mv "$lock_dir" "$stale_dir" 2>/dev/null; then rm -rf "$stale_dir" 2>/dev/null || true; fi
             elif [ -z "$owner" ] && [ "$wait_n" -ge 10 ]; then
                 mtime=$(stat -c %Y "$lock_dir" 2>/dev/null || echo 0)
                 now_s=$(date +%s 2>/dev/null || echo 0)
                 case "$mtime" in ''|*[!0-9]*) mtime=0 ;; esac
                 case "$now_s" in ''|*[!0-9]*) now_s=0 ;; esac
                 if [ "$mtime" -gt 0 ] && [ "$now_s" -gt 0 ] && [ "$((now_s - mtime))" -ge 10 ]; then
-                    rmdir "$lock_dir" 2>/dev/null || true
+                    stale_dir="${lock_dir}.stale.$$"
+                    if mv "$lock_dir" "$stale_dir" 2>/dev/null; then rm -rf "$stale_dir" 2>/dev/null || true; fi
                 fi
             fi
             wait_n=$((wait_n + 1))
@@ -170,14 +197,19 @@ em_lock() {
         LOCK_DIR_HELD=1
         return 0
     fi
+    [ -d "$PRIV_DIR" ] && [ -w "$PRIV_DIR" ] && [ ! -d "$LOCK_PATH" ] || return 64
     { exec 7>"$LOCK_PATH"; } 2>/dev/null || return 64
+    LOCK_FD_OPEN=1
     n=0
     while [ "$n" -lt 60 ]; do
         if flock -n 7 7>&7; then return 0; fi
         sleep 0.2
         n=$((n + 1))
     done
-    { exec 7>&-; } 2>/dev/null || true
+    if [ "${LOCK_FD_OPEN:-0}" = "1" ]; then
+        { exec 7>&-; } 2>/dev/null || true
+        LOCK_FD_OPEN=0
+    fi
     return 64
 }
 
@@ -187,114 +219,162 @@ em_unlock() {
         rmdir "${LOCK_PATH}.d" 2>/dev/null || true
         LOCK_DIR_HELD=0
     fi
-    { exec 7>&-; } 2>/dev/null || true
+    if [ "${LOCK_FD_OPEN:-0}" = "1" ]; then
+        { exec 7>&-; } 2>/dev/null || true
+        LOCK_FD_OPEN=0
+    fi
 }
 
 # --- AT-транспорт (fd 9, read -t) ------------------------------------------------------
 
 em_tty_config() {
-    stty -F "$1" 115200 cs8 -parenb -cstopb -echo -icanon -isig -ixon -ixoff 2>/dev/null
+    # Скорость не задаём: toybox stty на USB-драйвере не может её выставить и
+    # отбрасывает всю команду целиком; -iuclc нужен, иначе ответы в нижнем регистре.
+    stty -F "$1" raw -echo -iuclc 2>/dev/null
 }
 
 em_at_run() {
-    # $1 порт, $2 пауза ожидания строки (сек), далее — AT-команды
-    port=$1
-    gap=$2
-    shift 2
-    [ -c "$port" ] || return 1
-    em_tty_config "$port" || return 1
-    exec 9<>"$port" 2>/dev/null || return 1
-    while IFS= read -r -t 1 stale <&9 2>/dev/null; do :; done
-    printf 'ATE0\r' >&9 2>/dev/null || true
-    while IFS= read -r -t 1 stale <&9 2>/dev/null; do :; done
-    collected=
-    for cmd in "$@"; do
-        printf '%s\r' "$cmd" >&9 2>/dev/null || { { exec 9>&-; } 2>/dev/null; return 1; }
-        part=
-        while IFS= read -r -t "$gap" row <&9 2>/dev/null; do
-            part="$part$row
+    # $1 порт, $2 пауза ожидания строки (сек), далее — AT-команды.
+    # Всё тело в подоболочке: ошибка exec-редиректа в mksh не должна убить демон.
+    (
+        port=$1
+        gap=$2
+        shift 2
+        [ -c "$port" ] || exit 1
+        em_tty_config "$port" || exit 1
+        exec 9<>"$port" 2>/dev/null || exit 1
+        drain=0
+        while [ "$drain" -lt 20 ] && IFS= read -r -t 1 stale <&9 2>/dev/null; do drain=$((drain + 1)); done
+        printf 'ATE0\r' >&9 2>/dev/null || true
+        drain=0
+        while [ "$drain" -lt 20 ] && IFS= read -r -t 1 stale <&9 2>/dev/null; do drain=$((drain + 1)); done
+        collected=
+        for cmd in "$@"; do
+            printf '%s\r' "$cmd" >&9 2>/dev/null || exit 1
+            part=
+            rows=0
+            while [ "$rows" -lt 120 ] && IFS= read -r -t "$gap" row <&9 2>/dev/null; do
+                part="$part$row
 "
+                rows=$((rows + 1))
+            done
+            collected="$collected$part"
         done
-        collected="$collected$part"
-    done
-    { exec 9>&-; } 2>/dev/null || true
-    printf '%s' "$collected" | tr -d '\r'
+        exec 9>&- 2>/dev/null || true
+        printf '%s' "$collected" | tr -d '\r'
+    )
 }
 
 em_at_send_sms() {
-    port=$1
-    dest=$2
-    payload_hex=$3
-    [ -c "$port" ] || return 1
-    em_tty_config "$port" || return 1
-    exec 9<>"$port" 2>/dev/null || return 1
-    while IFS= read -r -t 1 stale <&9 2>/dev/null; do :; done
-    printf 'ATE0\r' >&9 2>/dev/null || true
-    while IFS= read -r -t 1 stale <&9 2>/dev/null; do :; done
-    printf 'AT+CMGF=1\r' >&9
-    while IFS= read -r -t 1 r1 <&9 2>/dev/null; do :; done
-    printf 'AT+CSCS="UCS2"\r' >&9
-    while IFS= read -r -t 1 r2 <&9 2>/dev/null; do :; done
-    printf 'AT+CMGS="%s"\r' "$dest" >&9
-    prompt=
-    wait_n=0
-    while [ "$wait_n" -lt 8 ]; do
-        if IFS= read -r -t 1 r3 <&9 2>/dev/null; then
-            prompt="$prompt
+    (
+        port=$1
+        dest=$2
+        payload_hex=$3
+        case "$dest" in ''|*[!0-9+*#]*) printf 'ERROR invalid-dest'; exit 1 ;; esac
+        case "$payload_hex" in ''|*[!0-9A-Fa-f]*) printf 'ERROR invalid-payload'; exit 1 ;; esac
+        [ -c "$port" ] || exit 1
+        em_tty_config "$port" || exit 1
+        exec 9<>"$port" 2>/dev/null || exit 1
+        drain=0
+        while [ "$drain" -lt 20 ] && IFS= read -r -t 1 stale <&9 2>/dev/null; do drain=$((drain + 1)); done
+        printf 'ATE0\r' >&9 2>/dev/null || true
+        drain=0
+        while [ "$drain" -lt 20 ] && IFS= read -r -t 1 stale <&9 2>/dev/null; do drain=$((drain + 1)); done
+        printf 'AT+CMGF=1\r' >&9
+        drain=0
+        while [ "$drain" -lt 20 ] && IFS= read -r -t 1 r1 <&9 2>/dev/null; do drain=$((drain + 1)); done
+        printf 'AT+CSCS="UCS2"\r' >&9
+        drain=0
+        while [ "$drain" -lt 20 ] && IFS= read -r -t 1 r2 <&9 2>/dev/null; do drain=$((drain + 1)); done
+        dest_hex=$(printf '%s' "$dest" | od -An -v -tu1 2>/dev/null | awk '{for (i = 1; i <= NF; i++) printf "00%02X", $i}')
+        [ -n "$dest_hex" ] || { printf 'ERROR dest-encode'; exit 1; }
+        printf 'AT+CMGS="%s"\r' "$dest_hex" >&9
+        prompt=
+        wait_n=0
+        rows=0
+        while [ "$wait_n" -lt 8 ] && [ "$rows" -lt 40 ]; do
+            if IFS= read -r -t 1 r3 <&9 2>/dev/null; then
+                rows=$((rows + 1))
+                prompt="$prompt
 $r3"
-            case "$r3" in *">"*) break ;; esac
-        else
-            wait_n=$((wait_n + 1))
-        fi
-    done
-    printf '%s\032' "$payload_hex" >&9
-    out=$prompt
-    wait_n=0
-    while [ "$wait_n" -lt 15 ]; do
-        if IFS= read -r -t 1 r4 <&9 2>/dev/null; then
-            out="$out
+                case "$r3" in *">"*) break ;; esac
+            else
+                wait_n=$((wait_n + 1))
+            fi
+        done
+        case "$prompt" in
+            *">"*) ;;
+            *) printf '%s' "$prompt" | tr -d '\r'; exit 1 ;;
+        esac
+        printf '%s\032' "$payload_hex" >&9
+        out=$prompt
+        wait_n=0
+        rows=0
+        while [ "$wait_n" -lt 15 ] && [ "$rows" -lt 60 ]; do
+            if IFS= read -r -t 1 r4 <&9 2>/dev/null; then
+                rows=$((rows + 1))
+                out="$out
 $r4"
-            case "$r4" in *OK*|*ERROR*) break ;; esac
-        else
-            wait_n=$((wait_n + 1))
-        fi
-    done
-    { exec 9>&-; } 2>/dev/null || true
-    printf '%s' "$out" | tr -d '\r'
+                case "$r4" in *OK*|*ERROR*) break ;; esac
+            else
+                wait_n=$((wait_n + 1))
+            fi
+        done
+        exec 9>&- 2>/dev/null || true
+        printf '%s' "$out" | tr -d '\r'
+    )
 }
 
 em_at_ussd_req() {
-    port=$1
-    hex_code=$2
-    [ -c "$port" ] || return 1
-    em_tty_config "$port" || return 1
-    exec 9<>"$port" 2>/dev/null || return 1
-    while IFS= read -r -t 1 stale <&9 2>/dev/null; do :; done
-    printf 'ATE0\r' >&9 2>/dev/null || true
-    while IFS= read -r -t 1 stale <&9 2>/dev/null; do :; done
-    printf 'AT+CSCS="UCS2"\r' >&9
-    while IFS= read -r -t 1 u1 <&9 2>/dev/null; do :; done
-    printf 'AT+CUSD=1,"%s",15\r' "$hex_code" >&9
-    out=
-    wait_n=0
-    while [ "$wait_n" -lt 12 ]; do
-        if IFS= read -r -t 1 u2 <&9 2>/dev/null; then
-            out="$out
+    (
+        port=$1
+        hex_code=$2
+        case "$hex_code" in ''|*[!0-9A-Fa-f]*) printf 'ERROR invalid-code'; exit 1 ;; esac
+        [ -c "$port" ] || exit 1
+        em_tty_config "$port" || exit 1
+        exec 9<>"$port" 2>/dev/null || exit 1
+        drain=0
+        while [ "$drain" -lt 20 ] && IFS= read -r -t 1 stale <&9 2>/dev/null; do drain=$((drain + 1)); done
+        printf 'ATE0\r' >&9 2>/dev/null || true
+        drain=0
+        while [ "$drain" -lt 20 ] && IFS= read -r -t 1 stale <&9 2>/dev/null; do drain=$((drain + 1)); done
+        printf 'AT+CSCS="UCS2"\r' >&9
+        drain=0
+        while [ "$drain" -lt 20 ] && IFS= read -r -t 1 u1 <&9 2>/dev/null; do drain=$((drain + 1)); done
+        printf 'AT+CUSD=1,"%s",15\r' "$hex_code" >&9
+        out=
+        wait_n=0
+        rows=0
+        while [ "$wait_n" -lt 12 ] && [ "$rows" -lt 60 ]; do
+            if IFS= read -r -t 1 u2 <&9 2>/dev/null; then
+                rows=$((rows + 1))
+                out="$out
 $u2"
-            case "$u2" in
-                +CUSD:*) break ;;
-                ERROR*|+CME\ ERROR:*|+CMS\ ERROR:*) break ;;
-            esac
-        else
-            wait_n=$((wait_n + 1))
-        fi
-    done
-    { exec 9>&-; } 2>/dev/null || true
-    printf '%s' "$out" | tr -d '\r'
+                case "$u2" in
+                    +CUSD:*) break ;;
+                    ERROR*|+CME\ ERROR:*|+CMS\ ERROR:*) break ;;
+                esac
+            else
+                wait_n=$((wait_n + 1))
+            fi
+        done
+        exec 9>&- 2>/dev/null || true
+        printf '%s' "$out" | tr -d '\r'
+    )
 }
 
 em_pppd_alive() {
-    pidof pppd >/dev/null 2>&1
+    for proc in /proc/[0-9]*; do
+        [ -r "$proc/cmdline" ] || continue
+        cli=$(tr '\000' ' ' 2>/dev/null < "$proc/cmdline") || continue
+        case "$cli" in
+            *pppd*"${PPP_OPTS:-/nonexistent}"*) return 0 ;;
+        esac
+        if [ -n "${ST_ATPORT:-}" ]; then
+            case "$cli" in *pppd*"$ST_ATPORT"*) return 0 ;; esac
+        fi
+    done
+    return 1
 }
 
 em_port_busy() {
@@ -323,7 +403,8 @@ em_locate_at() {
             return 0
         fi
     fi
-    for candidate in /dev/ttyUSB0 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB4 /dev/ttyUSB5; do
+    for candidate in /dev/ttyUSB0 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB4 /dev/ttyUSB5 \
+        /dev/ttyACM0 /dev/ttyACM1 /dev/ttyACM2 /dev/ttyACM3; do
         [ -c "$candidate" ] || continue
         em_port_busy "$candidate" && continue
         if em_at_ready "$candidate"; then
@@ -339,11 +420,13 @@ em_locate_at() {
 # --- обнаружение модема ----------------------------------------------------------------
 
 em_scan_usb() {
+    _usb_only=${1:-}
     USB_NODE=
     USB_VENDOR=
     USB_PRODUCT=
     USB_MASS=0
     for node in /sys/bus/usb/devices/*; do
+        [ -n "$_usb_only" ] && [ "$node" != "$_usb_only" ] && continue
         [ -r "$node/idVendor" ] || continue
         vid=$(cat "$node/idVendor" 2>/dev/null)
         pid=$(cat "$node/idProduct" 2>/dev/null)
@@ -365,7 +448,13 @@ em_scan_usb() {
             *modem*|*wwan*|*lte*|*4g*|*3g*|*hilink*|*huawei*|*qualcomm*|*quectel*|*fibocom*|*sierra*|*telit*|*simcom*|*zte*|*mobile*|*connect*)
                 hint=1 ;;
         esac
-        [ "$mass" = "1" ] && [ "$hint" = "0" ] && continue
+        if [ "$mass" = "1" ] && [ "$hint" = "0" ]; then
+            _mskey=$(printf '%s:%s' "$vid" "$pid" | tr 'A-F' 'a-f')
+            if ! em_modeswitch_data_dir >/dev/null 2>&1 || [ ! -r "$MODESWITCH_DIR/$_mskey" ]; then
+                continue
+            fi
+            hint=1
+        fi
         if [ "$hint" = "1" ] || [ "$mass" = "1" ]; then
             USB_NODE=$node
             USB_VENDOR=$vid
@@ -384,7 +473,7 @@ em_scan_net() {
         for netdir in "$USB_NODE"/net/* "$USB_NODE"/*/net/*; do
             [ -d "$netdir" ] || continue
             iface=${netdir##*/}
-            case "$iface" in lo|wlan*|vlan*|sit*|dummy*|tun*|rmnet*|p2p*|ifb*) continue ;; esac
+            case "$iface" in lo|wlan*|vlan*|sit*|dummy*|tun*|p2p*|ifb*) continue ;; esac
             NET_NAME=$iface
             return 0
         done
@@ -406,18 +495,37 @@ em_scan_net() {
     return 1
 }
 
+em_dev_belongs_usb() {
+    _dev=$1
+    _node=${USB_NODE:-}
+    [ -n "$_node" ] || return 0
+    _node=$(readlink -f "$_node" 2>/dev/null || printf '%s' "$_node")
+    _name=${_dev##*/}
+    _real=$(readlink -f "/sys/class/tty/$_name/device" 2>/dev/null || true)
+    [ -n "$_real" ] || _real=$(readlink -f "/sys/class/usbmisc/$_name/device" 2>/dev/null || true)
+    [ -n "$_real" ] || _real=$(readlink -f "$_dev" 2>/dev/null || true)
+    case "$_real" in "$_node"|"$_node"/*) return 0 ;; esac
+    return 1
+}
+
 em_scan_wdm() {
     WDM_NODE=
     for dev in /dev/cdc-wdm*; do
-        if [ -c "$dev" ]; then WDM_NODE=$dev; return 0; fi
+        [ -c "$dev" ] || continue
+        em_dev_belongs_usb "$dev" || continue
+        WDM_NODE=$dev
+        return 0
     done
     return 1
 }
 
 em_scan_tty() {
     TTY_NAME=
-    for dev in /dev/ttyUSB*; do
-        if [ -c "$dev" ]; then TTY_NAME=$dev; return 0; fi
+    for dev in /dev/ttyUSB* /dev/ttyACM*; do
+        [ -c "$dev" ] || continue
+        em_dev_belongs_usb "$dev" || continue
+        TTY_NAME=$dev
+        return 0
     done
     return 1
 }
@@ -428,10 +536,23 @@ em_modem_poll() {
     em_scan_wdm
     em_scan_tty
     if [ -z "$NET_NAME" ] && [ -z "$WDM_NODE" ] && [ -z "$TTY_NAME" ] && [ "$USB_MASS" != "1" ]; then
+        if [ -n "${USB_NODE:-}" ]; then
+            ST_PRESENT=1
+            ACTIVE_MODE=modules
+            ST_MODE=modules
+            return 0
+        fi
         ST_PRESENT=0
         return 1
     fi
     ST_PRESENT=1
+    if [ "$USB_MASS" = "1" ] && [ -z "$NET_NAME" ] && [ -z "$WDM_NODE" ]; then
+        if [ "$CFG_KIND" != "ppp" ] || [ -z "$TTY_NAME" ]; then
+            ACTIVE_MODE=mass
+            ST_MODE=mass
+            return 0
+        fi
+    fi
     case "$CFG_KIND" in
         auto)
             if [ -n "$WDM_NODE" ] && command -v mbimcli >/dev/null 2>&1; then ACTIVE_MODE=mbim
@@ -442,6 +563,7 @@ em_modem_poll() {
             elif [ "$USB_MASS" = "1" ]; then ACTIVE_MODE=mass
             else ACTIVE_MODE=unknown
             fi ;;
+        ncm|rndis) ACTIVE_MODE=net ;;
         *) ACTIVE_MODE=$CFG_KIND ;;
     esac
     ST_MODE=$ACTIVE_MODE
@@ -463,12 +585,21 @@ guard_write() {
     g_trips=$1
     g_pending=$2
     g_blocked=$3
-    {
+    mkdir -p /data/local/tmp/evodeck/priv 2>/dev/null || true
+    chmod 700 /data/local/tmp/evodeck/priv 2>/dev/null || true
+    _gtmp=$(mktemp /data/local/tmp/evodeck/priv/.modem.guard.XXXXXX 2>/dev/null || true)
+    [ -n "$_gtmp" ] || _gtmp="${GUARD_PATH}.tmp.$$"
+    if {
         printf 'trips=%s\n' "$g_trips"
         printf 'pending=%s\n' "$g_pending"
         printf 'blocked=%s\n' "$g_blocked"
-    } > "$GUARD_PATH" 2>/dev/null || true
-    sync 2>/dev/null || true
+    } > "$_gtmp" 2>/dev/null; then
+        sync 2>/dev/null || true
+        mv -f "$_gtmp" "$GUARD_PATH" 2>/dev/null || rm -f "$_gtmp" 2>/dev/null || true
+        sync 2>/dev/null || true
+    else
+        rm -f "$_gtmp" 2>/dev/null || true
+    fi
 }
 
 guard_admit() {
@@ -510,10 +641,16 @@ guard_drop_pending() {
 
 # --- модули ядра -----------------------------------------------------------------------
 
+em_se_run() {
+    EVO_SE_COMMON="$APP_DIR/evo-common.sh" EVO_SE_TAG="$TAG" \
+        sh -c 'common=$EVO_SE_COMMON; tag=$EVO_SE_TAG; set -- "$@"; . "$common"; TAG=$tag; evo_se_open >/dev/null 2>&1 || true; "$@"; rc=$?; evo_se_close >/dev/null 2>&1 || true; exit $rc' _ "$@"
+}
+
 em_insmod() {
     modname=$1
     altname=$(printf '%s' "$modname" | tr '-' '_')
-    if lsmod 2>/dev/null | grep -q "^$modname " || lsmod 2>/dev/null | grep -q "^$altname "; then
+    if [ -d "/sys/module/$altname" ] || [ -d "/sys/module/$modname" ] || \
+       lsmod 2>/dev/null | grep -q "^$modname " || lsmod 2>/dev/null | grep -q "^$altname "; then
         return 0
     fi
     image=
@@ -522,19 +659,21 @@ em_insmod() {
     done
     [ -n "$image" ] || return 2
     case "$image" in *.gz|*.xz|*.zst) note "сжатый модуль $image не поддерживается"; return 1 ;; esac
-    vmagic=$(tr -c '[:print:]' '\n' < "$image" 2>/dev/null | grep '^vermagic=' | head -1 | cut -d= -f2-)
+    vmagic=$(grep -ao 'vermagic=[ -~]*' "$image" 2>/dev/null | head -1 | cut -d= -f2-)
     release=$(uname -r 2>/dev/null)
     machine=$(uname -m 2>/dev/null || echo aarch64)
-    if [ -n "$vmagic" ]; then
-        case "$vmagic" in "$release"*) ;; *) note "модуль $modname: несовпадение vermagic"; return 1 ;; esac
-        case "$vmagic" in *"$machine"*) ;; *) note "модуль $modname: чужая архитектура"; return 1 ;; esac
+    if [ -z "$vmagic" ]; then
+        note "модуль $modname: vermagic не найден"
+        return 1
     fi
+    case "$vmagic" in "$release"*) ;; *) note "модуль $modname: несовпадение vermagic"; return 1 ;; esac
+    case "$vmagic" in *"$machine"*) ;; *) note "модуль $modname: чужая архитектура"; return 1 ;; esac
     guard_admit || return 1
     guard_pending "$modname"
-    msg=$(insmod "$image" 2>&1)
+    msg=$(em_se_run insmod "$image" 2>&1)
     rc=$?
     if [ "$rc" = "0" ]; then
-        guard_clear
+        guard_drop_pending
         MOD_FAILS=0
         note "модуль $modname загружен"
         return 0
@@ -542,9 +681,6 @@ em_insmod() {
     guard_drop_pending
     MOD_FAILS=$((MOD_FAILS + 1))
     note "insmod $modname: $msg"
-    if [ "$MOD_FAILS" -ge 4 ]; then
-        guard_write "$(guard_get trips)" "" "ошибки загрузки модуля $modname"
-    fi
     return 1
 }
 
@@ -557,22 +693,104 @@ em_load_stack() {
     [ "$loaded" = "1" ]
 }
 
+em_wait_tty_ports() {
+    _limit=${1:-10}
+    _i=0
+    while [ "$_i" -lt "$_limit" ]; do
+        em_scan_usb >/dev/null 2>&1
+        em_scan_tty && return 0
+        sleep 1
+        _i=$((_i + 1))
+    done
+    return 1
+}
+
+em_bind_serial_driver() {
+    [ -n "${USB_VENDOR:-}" ] && [ -n "${USB_PRODUCT:-}" ] || return 1
+    em_wait_tty_ports 3 && return 0
+    _pair="$USB_VENDOR $USB_PRODUCT"
+    for _p in /sys/bus/usb-serial/drivers/option1/new_id /sys/bus/usb/drivers/option/new_id; do
+        [ -e "$_p" ] || continue
+        note "привязка option: $_pair -> $_p"
+        printf '%s\n' "$_pair" > "$_p" 2>/dev/null || true
+    done
+    em_wait_tty_ports 12
+}
+
 em_modeswitch_data_dir() {
-    ms_dir=/dev/evodeck/modeswitch.d
-    if [ -d "$ms_dir" ]; then return 0; fi
+    ms_dir=$MODESWITCH_DIR
+    if [ -d "$ms_dir" ] && [ -f "$ms_dir/.ready" ]; then return 0; fi
     archive=$APP_DIR/evo-modeswitch-config.bin
     [ -r "$archive" ] || return 1
-    mkdir -p "$ms_dir" 2>/dev/null || return 1
+    ms_tmp="${ms_dir}.tmp.$$"
+    rm -rf "$ms_tmp" 2>/dev/null || true
+    mkdir -p "$ms_tmp" 2>/dev/null || return 1
+    ok=0
     if command -v gzip >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
-        tar_tmp=/dev/evodeck/modeswitch.tar
+        tar_tmp="${PRIV_DIR}/modeswitch.tar.$$"
         if gzip -dc "$archive" > "$tar_tmp" 2>/dev/null; then
-            ( cd "$ms_dir" && tar -xf "$tar_tmp" ) >/dev/null 2>&1 || true
+            if ( cd "$ms_tmp" && tar -xf "$tar_tmp" ) >/dev/null 2>&1; then ok=1; fi
         fi
         rm -f "$tar_tmp" 2>/dev/null || true
     elif command -v tar >/dev/null 2>&1; then
-        ( cd "$ms_dir" && tar -xzf "$archive" ) >/dev/null 2>&1 || true
+        if ( cd "$ms_tmp" && tar -xzf "$archive" ) >/dev/null 2>&1; then ok=1; fi
     fi
-    [ -d "$ms_dir" ]
+    if [ "$ok" = "1" ]; then
+        : > "$ms_tmp/.ready" 2>/dev/null || true
+        rm -rf "$ms_dir" 2>/dev/null || true
+        mv "$ms_tmp" "$ms_dir" 2>/dev/null || { rm -rf "$ms_tmp"; return 1; }
+        return 0
+    fi
+    rm -rf "$ms_tmp" 2>/dev/null || true
+    return 1
+}
+
+em_refresh_usb_interfaces() {
+    _rf_node=${1:-}
+    NET_NAME=
+    WDM_NODE=
+    TTY_NAME=
+    if [ -n "$_rf_node" ]; then
+        em_scan_usb "$_rf_node" || return 1
+    else
+        em_scan_usb || return 1
+    fi
+    em_scan_net || true
+    em_scan_wdm || true
+    em_scan_tty || true
+    return 0
+}
+
+em_wait_modem_boot() {
+    _limit=${EVOMOD_BOOT_WAIT:-15}
+    _i=0
+    while [ "$_i" -lt "$_limit" ]; do
+        [ "${stop_flag:-0}" = "1" ] && return 1
+        if em_modem_poll; then
+            case "$ST_MODE" in
+                mass|modules|unknown) ;;
+                *) return 0 ;;
+            esac
+        fi
+        sleep 1
+        _i=$((_i + 1))
+    done
+    em_modem_poll || return 1
+    case "$ST_MODE" in
+        mass|modules|unknown) return 1 ;;
+    esac
+    return 0
+}
+
+em_switch_target_ready() {
+    em_refresh_usb_interfaces "${_sw_node:-}" || return 1
+    if [ -n "$NET_NAME" ] || [ -n "$WDM_NODE" ]; then return 0; fi
+    if [ "$USB_MASS" = "0" ] && [ "${USB_VENDOR:-}:${USB_PRODUCT:-}" != "${_sw_vid:-}:${_sw_pid:-}" ]; then
+        for _sw_intf in "$USB_NODE":*; do
+            [ -e "$_sw_intf" ] && return 0
+        done
+    fi
+    return 1
 }
 
 em_switch_mode() {
@@ -582,32 +800,35 @@ em_switch_mode() {
     done
     [ -n "$tool" ] || tool=$(command -v usb_modeswitch 2>/dev/null || true)
     [ -n "$tool" ] || { note "modeswitch: инструмент не найден"; return 1; }
+    _sw_node=${USB_NODE:-}
+    _sw_vid=${USB_VENDOR:-}
+    _sw_pid=${USB_PRODUCT:-}
     em_modeswitch_data_dir || true
     key=$(printf '%s:%s' "${USB_VENDOR:-}" "${USB_PRODUCT:-}" | tr 'A-F' 'a-f')
-    cfg="/dev/evodeck/modeswitch.d/$key"
+    cfg="$MODESWITCH_DIR/$key"
+    if [ ! -r "$cfg" ]; then
+        case "$key" in
+            12d1:*) : ;;
+            *) note "modeswitch: нет конфигурации для $key"; return 1 ;;
+        esac
+    fi
     note "переключение режима: $tool ($key)"
-    (
-        evo_se_open 2>/dev/null || true
-        if [ -r "$cfg" ]; then
-            cfg_text=$(cat "$cfg" 2>/dev/null)
-            "$tool" -v "$USB_VENDOR" -p "$USB_PRODUCT" -f "$cfg_text"
-            rc=$?
-        else
-            "$tool" -v "$USB_VENDOR" -p "$USB_PRODUCT" -K
-            rc=$?
-        fi
-        evo_se_close 2>/dev/null || true
-        exit "$rc"
-    ) >/dev/null 2>&1 || true
+    if [ -r "$cfg" ]; then
+        em_se_run "$tool" -v "$USB_VENDOR" -p "$USB_PRODUCT" -c "$cfg" >/dev/null 2>&1
+        rc=$?
+    else
+        em_se_run "$tool" -v "$USB_VENDOR" -p "$USB_PRODUCT" -K >/dev/null 2>&1
+        rc=$?
+    fi
+    [ "$rc" = "0" ] || note "modeswitch вернул код $rc"
     ticks=0
-    while [ "$ticks" -lt 16 ]; do
-        em_scan_usb || break
-        [ "$USB_MASS" = "0" ] && return 0
+    while [ "$ticks" -lt 20 ]; do
+        [ "${stop_flag:-0}" = "1" ] && return 1
+        em_switch_target_ready && return 0
         sleep 1
         ticks=$((ticks + 1))
     done
-    em_scan_usb || return 1
-    [ "$USB_MASS" = "0" ]
+    em_switch_target_ready
 }
 
 # --- сеть ------------------------------------------------------------------------------
@@ -628,19 +849,99 @@ em_route_install() {
     fi
 }
 
+em_http_host_of() {
+    _hu=${1:-}
+    _hu=${_hu#*://}
+    _hu=${_hu%%/*}
+    _hu=${_hu%%\?*}
+    _hu=${_hu%%#*}
+    _hu=${_hu##*@}
+    case "$_hu" in
+        \[*\]:*) _hu=${_hu%\]:*}; _hu=${_hu#\[} ;;
+        \[*\]) _hu=${_hu#\[}; _hu=${_hu%\]} ;;
+        *:*) _hu=${_hu%:*} ;;
+    esac
+    printf '%s' "$_hu" | tr 'A-Z' 'a-z'
+}
+
+em_http_redirect_local() {
+    _rurl=$1
+    case "$_rurl" in
+        ''|/*) return 0 ;;
+    esac
+    _rhost=$(em_http_host_of "$_rurl")
+    [ -n "$_rhost" ] || return 0
+    case "$_rhost" in
+        localhost|*.localhost|*.local|*.lan) return 0 ;;
+        ::1|::|fe80:*|fc*:*|fd*:*) return 0 ;;
+        ::ffff:*)
+            _rv4=${_rhost#::ffff:}
+            case "$_rv4" in
+                0.*|10.*|127.*|169.254.*|192.168.*) return 0 ;;
+                172.1[6-9].*|172.2[0-9].*|172.3[01].*) return 0 ;;
+            esac
+            return 1 ;;
+    esac
+    case "$_rhost" in
+        *[!0-9A-Fa-f:.]*) return 1 ;;
+        *:*|*[A-Fa-f]*) return 1 ;;
+    esac
+    case "$_rhost" in
+        0.*|10.*|127.*|169.254.*|192.168.*) return 0 ;;
+        172.1[6-9].*|172.2[0-9].*|172.3[01].*) return 0 ;;
+    esac
+    return 1
+}
+
+em_http_redirect_allowed() {
+    _rhost=$(em_http_host_of "$1")
+    _phost=$(em_http_host_of "$PROBE_URL")
+    case "$_rhost" in
+        1.1.1.1|one.one.one.one|cloudflare-dns.com) return 0 ;;
+    esac
+    [ -n "$_phost" ] && [ "$_rhost" = "$_phost" ] && return 0
+    return 1
+}
+
 em_http_alive() {
     iface=$1
+    [ "${stop_flag:-0}" = "1" ] && return 1
     command -v curl >/dev/null 2>&1 || return 1
-    code=$(curl -s -o /dev/null --max-time 3 --interface "$iface" -w '%{http_code}' "$PROBE_URL" 2>/dev/null || true)
-    case "$code" in 200|204|301|302|307|308|401|403) return 0 ;; esac
+    probe=$(curl -s -o /dev/null --max-time 2 --interface "$iface" -w '%{http_code} %{redirect_url}' "$PROBE_URL" 2>/dev/null || true)
+    code=${probe%% *}
+    redir=${probe#* }
+    case "$code" in
+        200|204|401|403) return 0 ;;
+        301|302|307|308)
+            if em_http_redirect_local "$redir"; then return 1; fi
+            if em_http_redirect_allowed "$redir"; then return 0; fi
+            return 1 ;;
+    esac
     return 1
 }
 
 em_internet_ok() {
     iface=$1
     [ -n "$iface" ] || return 1
-    ping -c 1 -W 2 -I "$iface" "$PROBE_ADDR" >/dev/null 2>&1 && return 0
-    em_http_alive "$iface"
+    [ "${stop_flag:-0}" = "1" ] && return 1
+    if command -v curl >/dev/null 2>&1; then
+        em_http_alive "$iface"
+        return $?
+    fi
+    ping -c 1 -W 2 -I "$iface" "$PROBE_ADDR" >/dev/null 2>&1
+}
+
+em_internet_retry() {
+    _if=$1
+    _tries=${2:-3}
+    _n=0
+    while [ "$_n" -lt "$_tries" ]; do
+        [ "${stop_flag:-0}" = "1" ] && return 1
+        em_internet_ok "$_if" && return 0
+        _n=$((_n + 1))
+        [ "$_n" -lt "$_tries" ] && sleep 2
+    done
+    return 1
 }
 
 ipt() {
@@ -700,16 +1001,31 @@ em_nat_down() {
     em_fw_rule_del "$iface"
 }
 
-em_nat_ensure() {
-    ipt -t nat -C "$@" 2>/dev/null && return 0
-    ipt -t nat -A "$@" 2>/dev/null || true
+em_dns_jump_add() {
+    l4=$1
+    ipt -t nat -C OUTPUT -p "$l4" ! -d 127.0.0.0/8 --dport 53 -j "$DNS_CHAIN" 2>/dev/null && return 0
+    ipt -t nat -I OUTPUT 1 -p "$l4" ! -d 127.0.0.0/8 --dport 53 -j "$DNS_CHAIN" 2>/dev/null || true
+}
+
+em_dns_jump_del() {
+    l4=$1
+    count=0
+    while [ "$count" -lt 8 ]; do
+        ipt -t nat -D OUTPUT -p "$l4" ! -d 127.0.0.0/8 --dport 53 -j "$DNS_CHAIN" 2>/dev/null || break
+        count=$((count + 1))
+    done
+    count=0
+    while [ "$count" -lt 8 ]; do
+        ipt -t nat -D OUTPUT -p "$l4" --dport 53 -j "$DNS_CHAIN" 2>/dev/null || break
+        count=$((count + 1))
+    done
 }
 
 em_dns_chain_ok() {
     dns=$1
     [ "$(cat "$DNS_RECORD" 2>/dev/null)" = "$dns" ] || return 1
-    ipt -t nat -C OUTPUT -p udp --dport 53 -j "$DNS_CHAIN" 2>/dev/null || return 1
-    ipt -t nat -C OUTPUT -p tcp --dport 53 -j "$DNS_CHAIN" 2>/dev/null || return 1
+    ipt -t nat -C OUTPUT -p udp ! -d 127.0.0.0/8 --dport 53 -j "$DNS_CHAIN" 2>/dev/null || return 1
+    ipt -t nat -C OUTPUT -p tcp ! -d 127.0.0.0/8 --dport 53 -j "$DNS_CHAIN" 2>/dev/null || return 1
     ipt -t nat -C "$DNS_CHAIN" -p udp --dport 53 -j DNAT --to-destination "$dns" 2>/dev/null || return 1
     ipt -t nat -C "$DNS_CHAIN" -p tcp --dport 53 -j DNAT --to-destination "$dns" 2>/dev/null || return 1
     return 0
@@ -724,16 +1040,16 @@ em_dns_chain_up() {
     ipt -t nat -F "$DNS_CHAIN" 2>/dev/null || true
     ipt -t nat -A "$DNS_CHAIN" -p udp --dport 53 -j DNAT --to-destination "$dns" 2>/dev/null || true
     ipt -t nat -A "$DNS_CHAIN" -p tcp --dport 53 -j DNAT --to-destination "$dns" 2>/dev/null || true
-    em_nat_ensure OUTPUT -p udp --dport 53 -j "$DNS_CHAIN"
-    em_nat_ensure OUTPUT -p tcp --dport 53 -j "$DNS_CHAIN"
+    em_dns_jump_add udp
+    em_dns_jump_add tcp
     printf '%s\n' "$dns" > "$DNS_RECORD" 2>/dev/null || true
 }
 
 em_dns_chain_down() {
     rm -f "$DNS_RECORD" 2>/dev/null || true
     command -v iptables >/dev/null 2>&1 || return 0
-    ipt -t nat -D OUTPUT -p udp --dport 53 -j "$DNS_CHAIN" 2>/dev/null || true
-    ipt -t nat -D OUTPUT -p tcp --dport 53 -j "$DNS_CHAIN" 2>/dev/null || true
+    em_dns_jump_del udp
+    em_dns_jump_del tcp
     ipt -t nat -F "$DNS_CHAIN" 2>/dev/null || true
     ipt -t nat -X "$DNS_CHAIN" 2>/dev/null || true
     rm -f "$DNS_RECORD" 2>/dev/null || true
@@ -779,10 +1095,16 @@ em_apply_priority() {
         # но проверка доступности модема идёт через него независимо от Wi-Fi.
         [ -n "${ACTIVE_IF:-}" ] && em_drop_dev_defaults "$ACTIVE_IF"
         em_dns_chain_down
+        setprop net.dns1 "" 2>/dev/null || true
+        setprop net.dns2 "" 2>/dev/null || true
         [ -n "${ACTIVE_IF:-}" ] && em_nat_up "$ACTIVE_IF"
     else
         if [ -n "${ACTIVE_IF:-}" ] && [ -n "${ACTIVE_IP:-}" ]; then
-            em_route_install "$ACTIVE_IF" "$ACTIVE_GW" main "$METRIC_MODEM_MAIN"
+            if ! em_route_install "$ACTIVE_IF" "$ACTIVE_GW" main "$METRIC_MODEM_MAIN"; then
+                note "не удалось добавить default через $ACTIVE_IF"
+                ST_BAD="не удалось добавить маршрут"
+                return 1
+            fi
         fi
         [ -n "${ACTIVE_IF:-}" ] && em_nat_up "$ACTIVE_IF"
         [ -n "${ST_DNS:-}" ] && em_dns_chain_up "$ST_DNS"
@@ -794,16 +1116,28 @@ em_routes_apply() {
     addr=$2
     gw=$3
     [ -n "$dev" ] && [ -n "$addr" ] || return 1
-    em_route_install "$dev" "$gw" "$ROUTE_TABLE" 15
+    if ! em_route_install "$dev" "$gw" "$ROUTE_TABLE" 15; then
+        ST_BAD="не удалось добавить маршрут"
+        return 1
+    fi
     # Убираем прежние default этого интерфейса из main (например от DHCP-клиента).
     em_drop_dev_defaults "$dev"
     ip rule del pref "$PREF_FROM" 2>/dev/null || true
     ip rule del pref "$PREF_OIF" 2>/dev/null || true
-    ip rule add pref "$PREF_FROM" from "$addr" table "$ROUTE_TABLE" 2>/dev/null || true
-    ip rule add pref "$PREF_OIF" oif "$dev" table "$ROUTE_TABLE" 2>/dev/null || true
     ACTIVE_IF=$dev
     ACTIVE_IP=$addr
     ACTIVE_GW=$gw
+    if ! ip rule add pref "$PREF_FROM" from "$addr" table "$ROUTE_TABLE" 2>/dev/null; then
+        note "ip rule from $addr не добавлено"
+        ST_BAD="не удалось добавить правило маршрутизации"
+        return 1
+    fi
+    if ! ip rule add pref "$PREF_OIF" oif "$dev" table "$ROUTE_TABLE" 2>/dev/null; then
+        ip rule del pref "$PREF_FROM" 2>/dev/null || true
+        note "ip rule oif $dev не добавлено"
+        ST_BAD="не удалось добавить правило маршрутизации"
+        return 1
+    fi
     em_apply_priority
 }
 
@@ -812,6 +1146,7 @@ em_ppp_await_ip() {
     waited=0
     ACTIVE_IP=
     while :; do
+        [ "${stop_flag:-0}" = "1" ] && return 1
         ppp_addr=$(em_ip_of ppp0)
         if [ -n "$ppp_addr" ]; then
             ACTIVE_IP=$ppp_addr
@@ -825,53 +1160,70 @@ em_ppp_await_ip() {
 }
 
 em_stop_pppd() {
-    if [ -n "${ST_ATPORT:-}" ]; then
-        for proc in /proc/[0-9]*; do
-            [ -r "$proc/cmdline" ] || continue
-            cli=$(tr '\000' ' ' < "$proc/cmdline" 2>/dev/null)
-            case "$cli" in *pppd*"$ST_ATPORT"*) kill "${proc##*/}" 2>/dev/null || true ;; esac
-        done
-    elif em_pppd_alive; then
-        kill $(pidof pppd 2>/dev/null) 2>/dev/null || true
-    fi
+    _pids=
+    for proc in /proc/[0-9]*; do
+        [ -r "$proc/cmdline" ] || continue
+        cli=$(tr '\000' ' ' 2>/dev/null < "$proc/cmdline") || continue
+        case "$cli" in *pppd*) ;; *) continue ;; esac
+        _match=0
+        if [ -n "${ST_ATPORT:-}" ]; then
+            case "$cli" in *"$ST_ATPORT"*) _match=1 ;; esac
+        fi
+        case "$cli" in *"$PPP_OPTS"*) _match=1 ;; esac
+        [ "$_match" = "1" ] && _pids="$_pids ${proc##*/}"
+    done
+    [ -n "$_pids" ] || return 0
+    for _p in $_pids; do kill "$_p" 2>/dev/null || true; done
+    _tries=0
+    while [ "$_tries" -lt 10 ]; do
+        _alive=
+        for _p in $_pids; do [ -d "/proc/$_p" ] && _alive="$_alive $_p"; done
+        [ -z "$_alive" ] && break
+        sleep 0.2 2>/dev/null || sleep 1
+        _tries=$((_tries + 1))
+    done
+    for _p in $_pids; do [ -d "/proc/$_p" ] && kill -9 "$_p" 2>/dev/null || true; done
 }
 
 em_net_down() {
     em_stop_pppd
-    sleep 1
-    if em_pppd_alive; then
-        kill -9 $(pidof pppd 2>/dev/null) 2>/dev/null || true
-    fi
     if [ -n "${WDM_NODE:-}" ] && command -v mbimcli >/dev/null 2>&1; then
-        mbimcli -d "$WDM_NODE" --disconnect >/dev/null 2>&1 || true
+        timeout 15 mbimcli -d "$WDM_NODE" --disconnect >/dev/null 2>&1 || true
     fi
     ip rule del pref "$PREF_FROM" 2>/dev/null || true
     ip rule del pref "$PREF_OIF" 2>/dev/null || true
     ip route flush table "$ROUTE_TABLE" 2>/dev/null || true
     if [ -n "${ACTIVE_IF:-}" ]; then
         em_drop_dev_defaults "$ACTIVE_IF"
+        if [ -n "${ACTIVE_GW:-}" ]; then
+            ip route del "$ACTIVE_GW/32" dev "$ACTIVE_IF" 2>/dev/null || true
+        fi
         ip addr flush dev "$ACTIVE_IF" 2>/dev/null || true
     fi
     rm -f "$PPP_OPTS" 2>/dev/null || true
     if [ -n "${WDM_NODE:-}" ] && [ -n "${QMI_NET:-}" ] && command -v qmicli >/dev/null 2>&1; then
-        qmicli -d "$WDM_NODE" --wds-stop-network="$QMI_NET" >/dev/null 2>&1 || true
+        timeout 15 qmicli -d "$WDM_NODE" --wds-stop-network="$QMI_NET" >/dev/null 2>&1 || true
     fi
     QMI_NET=
     em_dns_chain_down
     [ -n "${ACTIVE_IF:-}" ] && em_nat_down "$ACTIVE_IF"
     setprop net.dns1 "" 2>/dev/null || true
     setprop net.dns2 "" 2>/dev/null || true
+    ACTIVE_IF=
+    ACTIVE_IP=
+    ACTIVE_GW=
+    ACTIVE_DNS=
 }
 
 em_dhcp_fetch() {
     iface=$1
     raw=
     if command -v busybox >/dev/null 2>&1 && busybox --list 2>/dev/null | grep -qx udhcpc; then
-        raw=$(timeout 20 busybox udhcpc -i "$iface" -q -n -f -t 3 -T 2 2>&1) || true
+        raw=$(timeout 12 busybox udhcpc -i "$iface" -q -n -f -t 3 -T 2 2>&1) || true
     elif command -v udhcpc >/dev/null 2>&1; then
-        raw=$(timeout 20 udhcpc -i "$iface" -q -n -f -t 3 -T 2 2>&1) || true
+        raw=$(timeout 12 udhcpc -i "$iface" -q -n -f -t 3 -T 2 2>&1) || true
     elif command -v dhclient >/dev/null 2>&1; then
-        raw=$(timeout 20 dhclient -1 "$iface" 2>&1) || true
+        raw=$(timeout 12 dhclient -1 "$iface" 2>&1) || true
     fi
     addr=$(printf '%s\n' "$raw" | awk '/obtained from/ {for (i=1;i<=NF;i++) if ($i=="of" && $(i+1) ~ /^[0-9.]+$/) {print $(i+1); exit}}')
     [ -n "$addr" ] || addr=$(printf '%s\n' "$raw" | awk '/DHCPACK of/ {for (i=1;i<=NF;i++) if ($i=="of" && $(i+1) ~ /^[0-9.]+$/) {print $(i+1); exit}}')
@@ -891,6 +1243,7 @@ em_wait_carrier() {
     limit=$2
     k=0
     while [ "$k" -lt "$limit" ]; do
+        [ "${stop_flag:-0}" = "1" ] && return 1
         if [ -r "/sys/class/net/$dev/carrier" ] && [ "$(cat "/sys/class/net/$dev/carrier" 2>/dev/null)" = "1" ]; then
             return 0
         fi
@@ -921,6 +1274,43 @@ em_int_value() {
             }
         }
     }'
+}
+
+em_zte_web_signal() {
+    _zs_gw=$1
+    [ -n "$_zs_gw" ] || return 0
+    [ "${USB_VENDOR:-}" = "19d2" ] && [ "${USB_PRODUCT:-}" = "1405" ] || return 0
+    _zs_if=${ACTIVE_IF:-${ST_IFACE:-}}
+    [ -n "$_zs_if" ] || return 0
+    _zs=$(em_zte_web_get "$_zs_if" "$_zs_gw" "signalbar,network_type,network_provider,lte_rsrp,rssi" 2>/dev/null || true)
+    [ -n "$_zs" ] || return 0
+    case "$_zs" in *'"signalbar"'*) ;; *) return 0 ;; esac
+    _zs_bars=$(em_json_str "$_zs" signalbar)
+    _zs_nt=$(em_json_str "$_zs" network_type)
+    _zs_op=$(em_json_str "$_zs" network_provider)
+    case "$_zs_bars" in
+        0|1|2|3|4|5) ST_BARS=$_zs_bars ;;
+        *)
+            _zs_level=$(em_json_str "$_zs" lte_rsrp)
+            case "$_zs_level" in ''|*[!0-9-]*) _zs_level=$(em_json_str "$_zs" rssi) ;; esac
+            case "$_zs_level" in
+                ''|*[!0-9-]*) ;;
+                *) ST_BARS=$(printf '%s' "$_zs_level" | awk '{v=$1+0; if(v>=-65) print 5; else if(v>=-75) print 4; else if(v>=-85) print 3; else if(v>=-95) print 2; else if(v>=-105) print 1; else print 0}') ;;
+            esac ;;
+    esac
+    _zs_ntu=$(printf '%s' "$_zs_nt" | tr 'a-z' 'A-Z')
+    case "$_zs_ntu" in
+        ''|*"NO SERVICE"*) ST_REG=0 ;;
+        *5G*|*NR*) ST_TYPE=5G; ST_REG=1 ;;
+        *LTE*|*4G*) ST_TYPE=LTE; ST_REG=1 ;;
+        *3G*|*UMTS*|*WCDMA*|*HSDPA*|*HSPA*) ST_TYPE=3G; ST_REG=1 ;;
+        *2G*|*GSM*|*GPRS*|*EDGE*) ST_TYPE=2G; ST_REG=1 ;;
+        *) ST_TYPE=$_zs_nt; ST_REG=1 ;;
+    esac
+    case "$_zs_op" in
+        ''|*"no service"*|*"NO SERVICE"*) ;;
+        *) ST_OPER=$_zs_op ;;
+    esac
 }
 
 em_web_signal() {
@@ -955,6 +1345,7 @@ em_web_signal() {
     fi
     ST_BARS=$bars
     ST_TYPE=$kind
+    em_zte_web_signal "$gw"
 }
 
 em_web_hilink_info() {
@@ -973,26 +1364,336 @@ em_web_hilink_info() {
     esac
 }
 
+em_ipv4_ok() {
+    _ipv=$1
+    case "$_ipv" in ''|0.0.0.0|*[!0-9.]*|.*|*.) return 1 ;; esac
+    _old_ifs=$IFS
+    IFS=.
+    set -- $_ipv
+    IFS=$_old_ifs
+    [ "$#" -eq 4 ] || return 1
+    for _oct in "$@"; do
+        case "$_oct" in ''|*[!0-9]*) return 1 ;; esac
+        [ "${#_oct}" -le 3 ] || return 1
+        [ "$_oct" -le 255 ] || return 1
+    done
+    return 0
+}
+
+em_json_str() {
+    _js=$1
+    _jk=$2
+    printf '%s' "$_js" | sed -n 's/.*"'"$_jk"'":"\([^"]*\)".*/\1/p' | head -n 1
+}
+
+em_urlencode() {
+    printf '%s' "$1" | LC_ALL=C awk '
+        BEGIN {
+            for (i = 0; i < 256; i++) {
+                c = sprintf("%c", i)
+                code[c] = i
+                if (c ~ /[A-Za-z0-9_.~-]/) safe[c] = 1
+            }
+        }
+        {
+            s = $0
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1)
+                if (safe[c]) printf "%s", c
+                else printf "%%%02X", code[c]
+            }
+        }'
+}
+
+em_zte_web_get() {
+    _zw_if=$1
+    _zw_gw=$2
+    _zw_cmd=$3
+    command -v curl >/dev/null 2>&1 || return 1
+    curl -fsS --max-time 5 --interface "$_zw_if" \
+        -H "Host: $_zw_gw" -H "Referer: http://$_zw_gw/" \
+        -H "X-Requested-With: XMLHttpRequest" \
+        "http://$_zw_gw/goform/goform_get_cmd_process?isTest=false&cmd=$_zw_cmd&multi_data=1" 2>/dev/null
+}
+
+em_zte_web_post() {
+    _zw_if=$1
+    _zw_gw=$2
+    _zw_file=$3
+    command -v curl >/dev/null 2>&1 || return 1
+    curl -fsS --max-time 8 --interface "$_zw_if" \
+        -H "Host: $_zw_gw" -H "Referer: http://$_zw_gw/" \
+        -H "X-Requested-With: XMLHttpRequest" \
+        -H "Content-Type: application/x-www-form-urlencoded" \
+        --data-binary "@$_zw_file" \
+        "http://$_zw_gw/goform/goform_set_cmd_process" 2>/dev/null
+}
+
+em_zte_web_post_form() {
+    _zf_if=$1
+    _zf_gw=$2
+    _zf_form=$3
+    _zf_file=$(mktemp "$PRIV_DIR/.zte-web.XXXXXX" 2>/dev/null || true)
+    [ -n "$_zf_file" ] || return 1
+    ( umask 077; printf '%s' "$_zf_form" > "$_zf_file" ) || { rm -f "$_zf_file"; return 1; }
+    em_zte_web_post "$_zf_if" "$_zf_gw" "$_zf_file"
+    _zf_rc=$?
+    rm -f "$_zf_file" 2>/dev/null || true
+    return "$_zf_rc"
+}
+
+em_zte_web_apn_body() {
+    _zb_out=$1
+    _zb_action=$2
+    _zb_idx=$3
+    _zb_profile=$4
+    _zb_apn=$5
+    _zb_user=$6
+    _zb_pass=$7
+    _zb_auth=$8
+    _zb_dial=$9
+    _zb_setdef=${10:-0}
+    {
+        printf 'isTest=false&goformId=APN_PROC&apn_action=%s' "$(em_urlencode "$_zb_action")"
+        printf '&apn_mode=manual&index=%s' "$(em_urlencode "$_zb_idx")"
+        printf '&profile_name=%s' "$(em_urlencode "$_zb_profile")"
+        printf '&wan_apn=%s' "$(em_urlencode "$_zb_apn")"
+        printf '&dns_mode=auto&prefer_dns_manual=&w_standby_dns_manual='
+        printf '&ppp_auth_mode=%s' "$(em_urlencode "$_zb_auth")"
+        printf '&ppp_username=%s' "$(em_urlencode "$_zb_user")"
+        printf '&ppp_passwd=%s' "$(em_urlencode "$_zb_pass")"
+        printf '&wan_dial=%s' "$(em_urlencode "$_zb_dial")"
+        printf '&apn_select=manual&pdp_type=PPP&pdp_select=auto&pdp_addr='
+        [ "$_zb_setdef" = "1" ] && printf '&set_default_flag=1'
+    } > "$_zb_out"
+}
+
+em_zte_web_apn_body_ex() {
+    _ze_out=$1
+    _ze_action=$2
+    _ze_idx=$3
+    _ze_profile=$4
+    _ze_apn=$5
+    _ze_user=$6
+    _ze_pass=$7
+    _ze_auth=$8
+    _ze_dial=$9
+    _ze_pdp=${10:-IP}
+    if [ "$_ze_action" = "set_default" ]; then
+        printf 'isTest=false&goformId=APN_PROC_EX&apn_action=set_default&set_default_flag=1&pdp_type=%s&index=%s&apn_mode=manual' \
+            "$(em_urlencode "$_ze_pdp")" "$(em_urlencode "$_ze_idx")" > "$_ze_out"
+        return 0
+    fi
+    {
+        printf 'isTest=false&goformId=APN_PROC_EX&apn_action=save&apn_mode=manual'
+        printf '&profile_name=%s' "$(em_urlencode "$_ze_profile")"
+        printf '&wan_dial=%s' "$(em_urlencode "$_ze_dial")"
+        printf '&apn_select=manual&pdp_type=%s&pdp_select=auto&pdp_addr=' "$(em_urlencode "$_ze_pdp")"
+        printf '&index=%s' "$(em_urlencode "$_ze_idx")"
+        printf '&wan_apn=%s' "$(em_urlencode "$_ze_apn")"
+        printf '&ppp_auth_mode=%s' "$(em_urlencode "$_ze_auth")"
+        printf '&ppp_username=%s' "$(em_urlencode "$_ze_user")"
+        printf '&ppp_passwd=%s' "$(em_urlencode "$_ze_pass")"
+        printf '&dns_mode=auto&prefer_dns_manual=&standby_dns_manual='
+    } > "$_ze_out"
+}
+
+em_zte_mf833_web_apn() {
+    _za_if=$1
+    _za_gw=${2:-}
+    ZTE_WEB_ERR=
+    [ -n "$_za_if" ] && [ -n "$_za_gw" ] || return 0
+    [ "${USB_VENDOR:-}" = "19d2" ] && [ "${USB_PRODUCT:-}" = "1405" ] || return 0
+    [ "$_za_gw" = "192.168.0.1" ] || return 0
+    command -v curl >/dev/null 2>&1 || return 0
+    if [ "$CFG_APN_MODE" != "manual" ]; then
+        note "ZTE web APN: APN не задан вручную, пропуск"
+        return 0
+    fi
+    if [ -z "$CFG_APN" ]; then
+        ZTE_WEB_ERR="APN не задан"
+        note "ZTE web APN: $ZTE_WEB_ERR"
+        return 1
+    fi
+    rm -f "$PRIV_DIR"/.zte-apn.* "$PRIV_DIR"/.zte-web.* 2>/dev/null || true
+    _za_json=$(em_zte_web_get "$_za_if" "$_za_gw" "model_name,wan_apn,apn_mode,pdp_type,ipv6_pdp_type,m_profile_name,profile_name,index,Current_index,ppp_status,wan_ipaddr,ppp_auth_mode,ppp_username") || _za_json=
+    if [ -z "$_za_json" ]; then
+        ZTE_WEB_ERR="web-интерфейс недоступен"
+        note "ZTE web APN: $ZTE_WEB_ERR"
+        return 1
+    fi
+    _za_model=$(em_json_str "$_za_json" model_name)
+    if [ -z "$_za_model" ]; then
+        ZTE_WEB_ERR="не удалось определить модель модема"
+        note "ZTE web APN: $ZTE_WEB_ERR"
+        return 1
+    fi
+    case "$_za_model" in
+        *MF833*) ;;
+        *) return 0 ;;
+    esac
+    if printf '%s' "$_za_json" | grep -q '"ipv6_pdp_type"'; then
+        _za_use_ex=1
+    else
+        _za_use_ex=0
+    fi
+    _za_wan_apn=$(em_json_str "$_za_json" wan_apn)
+    _za_apn_mode=$(em_json_str "$_za_json" apn_mode)
+    _za_profile=$(em_json_str "$_za_json" m_profile_name)
+    [ -n "$_za_profile" ] || _za_profile=$(em_json_str "$_za_json" profile_name)
+    [ -n "$_za_profile" ] || _za_profile=Default
+    _za_idx=$(em_json_str "$_za_json" Current_index)
+    case "$_za_idx" in ''|*[!0-9]*) _za_idx=$(em_json_str "$_za_json" index) ;; esac
+    case "$_za_idx" in ''|*[!0-9]*) _za_idx=0 ;; esac
+    _za_status=$(em_json_str "$_za_json" ppp_status)
+    _za_ip=$(em_json_str "$_za_json" wan_ipaddr)
+    _za_cur_auth=$(em_json_str "$_za_json" ppp_auth_mode)
+    _za_cur_user=$(em_json_str "$_za_json" ppp_username)
+    _za_pdp=$(em_json_str "$_za_json" pdp_type)
+    case "$_za_pdp" in IP) ;; *) _za_pdp=IP ;; esac
+    _za_auth=none
+    if [ -n "$CFG_USER" ] || [ -n "$CFG_PASS" ]; then _za_auth=pap; fi
+    _za_sig=$(printf '%s\n' "$CFG_APN" "$CFG_USER" "$CFG_PASS" "$_za_auth" "$CFG_DIAL" "$_za_profile" "$_za_idx" "$_za_use_ex" "$_za_pdp" | sha256sum 2>/dev/null | awk '{print $1}')
+    _za_sig_old=$(cat "$PRIV_DIR/zte-web-apn.sig" 2>/dev/null || true)
+    _za_need_save=0
+    [ "$_za_wan_apn" = "$CFG_APN" ] || _za_need_save=1
+    [ "$_za_apn_mode" = "manual" ] || _za_need_save=1
+    [ "$_za_cur_auth" = "$_za_auth" ] || _za_need_save=1
+    [ "$_za_cur_user" = "$CFG_USER" ] || _za_need_save=1
+    if [ -n "$_za_sig" ] && [ "$_za_sig" != "$_za_sig_old" ]; then _za_need_save=1; fi
+    if [ "$_za_status" = "ppp_connected" ] && em_ipv4_ok "$_za_ip" && [ "$_za_need_save" = "0" ]; then
+        return 0
+    fi
+    if [ "$_za_need_save" = "1" ]; then
+        if [ "$_za_status" = "ppp_connected" ]; then
+            em_zte_web_post_form "$_za_if" "$_za_gw" "isTest=false&notCallback=true&goformId=DISCONNECT_NETWORK" >/dev/null 2>&1 || true
+            _za_disc=0
+            _za_w=0
+            while [ "$_za_w" -lt 6 ]; do
+                [ "${stop_flag:-0}" = "1" ] && return 1
+                _za_sj=$(em_zte_web_get "$_za_if" "$_za_gw" "ppp_status" 2>/dev/null || true)
+                if [ "$(em_json_str "$_za_sj" ppp_status)" = "ppp_disconnected" ]; then
+                    _za_disc=1
+                    break
+                fi
+                sleep 1
+                _za_w=$((_za_w + 1))
+            done
+            if [ "$_za_disc" != "1" ]; then
+                ZTE_WEB_ERR="не удалось отключить PPP перед сменой APN"
+                note "ZTE web APN: $ZTE_WEB_ERR"
+                return 1
+            fi
+        fi
+        _za_body=$(mktemp "$PRIV_DIR/.zte-apn.XXXXXX" 2>/dev/null || true)
+        if [ -z "$_za_body" ]; then
+            ZTE_WEB_ERR="нет временного файла"
+            note "ZTE web APN: $ZTE_WEB_ERR"
+            return 1
+        fi
+        if [ "$_za_use_ex" = "1" ]; then
+            ( umask 077; em_zte_web_apn_body_ex "$_za_body" "save" "$_za_idx" "$_za_profile" "$CFG_APN" "$CFG_USER" "$CFG_PASS" "$_za_auth" "$CFG_DIAL" "$_za_pdp" )
+        else
+            ( umask 077; em_zte_web_apn_body "$_za_body" "save" "$_za_idx" "$_za_profile" "$CFG_APN" "$CFG_USER" "$CFG_PASS" "$_za_auth" "$CFG_DIAL" 0 )
+        fi
+        _za_resp=$(em_zte_web_post "$_za_if" "$_za_gw" "$_za_body" 2>/dev/null || true)
+        if ! printf '%s' "$_za_resp" | grep -q '"result":"success"'; then
+            rm -f "$_za_body" 2>/dev/null || true
+            ZTE_WEB_ERR="не удалось сохранить APN"
+            note "ZTE web APN: $ZTE_WEB_ERR"
+            return 1
+        fi
+        if [ "$_za_use_ex" = "1" ]; then
+            ( umask 077; em_zte_web_apn_body_ex "$_za_body" "set_default" "$_za_idx" "$_za_profile" "$CFG_APN" "$CFG_USER" "$CFG_PASS" "$_za_auth" "$CFG_DIAL" "$_za_pdp" )
+        else
+            ( umask 077; em_zte_web_apn_body "$_za_body" "set_default" "$_za_idx" "$_za_profile" "$CFG_APN" "$CFG_USER" "$CFG_PASS" "$_za_auth" "$CFG_DIAL" 1 )
+        fi
+        _za_resp=$(em_zte_web_post "$_za_if" "$_za_gw" "$_za_body" 2>/dev/null || true)
+        rm -f "$_za_body" 2>/dev/null || true
+        if ! printf '%s' "$_za_resp" | grep -q '"result":"success"'; then
+            ZTE_WEB_ERR="не удалось применить APN"
+            note "ZTE web APN: $ZTE_WEB_ERR"
+            return 1
+        fi
+        if [ -n "$_za_sig" ]; then
+            ( umask 077; printf '%s\n' "$_za_sig" > "$PRIV_DIR/zte-web-apn.sig" ) 2>/dev/null || true
+        fi
+        note "ZTE web APN: применён"
+    fi
+    em_zte_web_post_form "$_za_if" "$_za_gw" "isTest=false&goformId=SET_CONNECTION_MODE&ConnectionMode=auto_dial" >/dev/null 2>&1 || true
+    em_zte_web_post_form "$_za_if" "$_za_gw" "isTest=false&notCallback=true&goformId=CONNECT_NETWORK" >/dev/null 2>&1 || true
+    _za_w=0
+    while [ "$_za_w" -lt 20 ]; do
+        [ "${stop_flag:-0}" = "1" ] && return 1
+        _za_sj=$(em_zte_web_get "$_za_if" "$_za_gw" "ppp_status,wan_ipaddr" 2>/dev/null || true)
+        _za_ps=$(em_json_str "$_za_sj" ppp_status)
+        _za_pip=$(em_json_str "$_za_sj" wan_ipaddr)
+        if [ "$_za_ps" = "ppp_connected" ] && em_ipv4_ok "$_za_pip"; then
+            note "ZTE web APN: PPP поднят ($_za_pip)"
+            return 0
+        fi
+        sleep 1
+        _za_w=$((_za_w + 1))
+    done
+    ZTE_WEB_ERR="PPP не поднялся после настройки APN"
+    note "ZTE web APN: $ZTE_WEB_ERR"
+    return 1
+}
+
 em_up_net() {
     ACTIVE_IF=$NET_NAME
     [ -n "$ACTIVE_IF" ] || return 1
     ST_STAGE=dhcp
     ip link set "$ACTIVE_IF" up 2>/dev/null || true
-    em_wait_carrier "$ACTIVE_IF" 18 || true
-    lease=$(em_dhcp_fetch "$ACTIVE_IF")
+    lease=
+    if em_wait_carrier "$ACTIVE_IF" 18; then
+        [ "${stop_flag:-0}" = "1" ] && return 1
+        lease=$(em_dhcp_fetch "$ACTIVE_IF")
+        [ "${stop_flag:-0}" = "1" ] && return 1
+    else
+        [ "${stop_flag:-0}" = "1" ] && return 1
+        note "нет carrier на $ACTIVE_IF"
+    fi
     ACTIVE_IP=$(printf '%s\n' "$lease" | awk '{print $1; exit}')
     ACTIVE_GW=$(printf '%s\n' "$lease" | awk '{print $2; exit}')
     dhcp_addr=$(em_ip_of "$ACTIVE_IF")
+    cidr=$(ip -o -4 addr show dev "$ACTIVE_IF" 2>/dev/null | awk '{print $4; exit}')
+    prefix=${cidr#*/}
+    case "$prefix" in ''|*[!0-9]*) prefix=24 ;; esac
+    fallback_used=0
+    _fb_ip=${EVOMOD_FALLBACK_IP:-}
+    _fb_gw=${EVOMOD_FALLBACK_GW:-}
+    case "${USB_VENDOR:-}:${USB_PRODUCT:-}" in
+        19d2:1405) _fb_def_ip=192.168.0.100; _fb_def_gw=192.168.0.1 ;;
+        *) _fb_def_ip=192.168.8.100; _fb_def_gw=192.168.8.1 ;;
+    esac
+    _fb_ip=${_fb_ip:-$_fb_def_ip}
+    _fb_gw=${_fb_gw:-$_fb_def_gw}
     if [ -z "$ACTIVE_IP" ]; then
-        # Заводская подсеть HiLink; переопределяется переменными окружения.
-        ACTIVE_IP=${EVOMOD_FALLBACK_IP:-192.168.8.100}
-        ACTIVE_GW=${EVOMOD_FALLBACK_GW:-192.168.8.1}
+        ACTIVE_IP=$_fb_ip
+        ACTIVE_GW=$_fb_gw
+        prefix=24
+        fallback_used=1
         note "DHCP не ответил на $ACTIVE_IF, применён адрес по умолчанию"
     fi
-    [ -n "$ACTIVE_GW" ] || ACTIVE_GW=${EVOMOD_FALLBACK_GW:-192.168.8.1}
+    if [ -z "$ACTIVE_GW" ]; then
+        if [ "$fallback_used" = "1" ]; then
+            ACTIVE_GW=$_fb_gw
+        else
+            em_drop_dev_defaults "$ACTIVE_IF"
+            ip addr flush dev "$ACTIVE_IF" 2>/dev/null || true
+            ACTIVE_IP=
+            ACTIVE_GW=
+            ACTIVE_DNS=
+            ST_STAGE=dhcp
+            ST_BAD="DHCP не выдал шлюз"
+            ACTIVE_IF=
+            return 1
+        fi
+    fi
     if [ "$dhcp_addr" != "$ACTIVE_IP" ]; then
         ip addr flush dev "$ACTIVE_IF" 2>/dev/null || true
-        ip addr add "$ACTIVE_IP/24" dev "$ACTIVE_IF" 2>/dev/null || true
+        ip addr add "$ACTIVE_IP/$prefix" dev "$ACTIVE_IF" 2>/dev/null || true
     fi
     ip link set dev "$ACTIVE_IF" mtu "${EVOMOD_MTU:-1400}" 2>/dev/null || true
     ACTIVE_DNS=$ACTIVE_GW
@@ -1006,9 +1707,21 @@ em_up_net() {
     ST_BAD=
     em_web_signal "$ACTIVE_GW"
     em_web_hilink_info "$ACTIVE_GW"
-    em_routes_apply "$ACTIVE_IF" "$ACTIVE_IP" "$ACTIVE_GW"
+    if ! em_routes_apply "$ACTIVE_IF" "$ACTIVE_IP" "$ACTIVE_GW"; then
+        em_net_down
+        ST_IFACE=
+        ST_ADDR=
+        ST_GW=
+        ST_DNS=
+        ST_STAGE=check
+        ST_BAD="ошибка маршрутизации"
+        return 1
+    fi
     setprop net.dns1 "$ACTIVE_DNS" 2>/dev/null || true
-    if em_internet_ok "$ACTIVE_IF"; then
+    ZTE_WEB_ERR=
+    em_zte_mf833_web_apn "$ACTIVE_IF" "$ACTIVE_GW" || true
+    state_store
+    if em_internet_retry "$ACTIVE_IF" 3; then
         ST_STAGE=connected
         note "сеть поднята: $ACTIVE_IF $ACTIVE_IP"
         return 0
@@ -1020,13 +1733,20 @@ em_up_net() {
     ST_GW=
     ST_DNS=
     ST_STAGE=check
-    ST_BAD="проверка интернета не прошла"
+    if [ -n "$ZTE_WEB_ERR" ]; then
+        ST_BAD="проверка интернета не прошла: $ZTE_WEB_ERR"
+    else
+        ST_BAD="проверка интернета не прошла"
+    fi
     return 1
 }
 
 em_csq_bars() {
     value=$1
-    case "$value" in ''|*[!0-9]*) printf '0'; return ;; 99) printf '0'; return ;; esac
+    case "$value" in ''|*[!0-9]*) printf '0'; return ;; esac
+    # 99 — «неизвестно»; ZXIC/часть прошивок отдают вне диапазона 0..31
+    # (например +CSQ: 148,99,...) — трактуем как неизвестный уровень, не 5 полос.
+    if [ "$value" -eq 99 ] || [ "$value" -gt 31 ]; then printf '0'; return; fi
     if [ "$value" -le 1 ]; then printf '0'
     elif [ "$value" -le 9 ]; then printf '1'
     elif [ "$value" -le 14 ]; then printf '2'
@@ -1052,6 +1772,7 @@ em_up_ppp() {
     if ! em_locate_at; then em_unlock; ST_STAGE=at-port; ST_BAD="AT-порт не отвечает"; return 1; fi
     ST_ATPORT=$AT_PORT
     ST_STAGE=sim
+    state_store
     pin_reply=$(em_at_run "$AT_PORT" 1 'AT+CPIN?' 2>/dev/null || true)
     pin_upper=$(printf '%s' "$pin_reply" | tr 'a-z' 'A-Z')
     case "$pin_upper" in
@@ -1063,7 +1784,7 @@ em_up_ppp() {
     reg_ok=0
     for reg_cmd in 'AT+CREG?' 'AT+CGREG?' 'AT+CEREG?'; do
         reg_reply=$(em_at_run "$AT_PORT" 1 "$reg_cmd" 2>/dev/null || true)
-        if printf '%s\n' "$reg_reply" | grep -Eq '^\+C(E|G)?REG: *([0-9]+ *, *)?(1|5)'; then
+        if printf '%s\n' "$reg_reply" | grep -Eiq '^\+C(E|G)?REG: *([0-9]+ *, *)?(1|5)'; then
             reg_ok=1
         fi
     done
@@ -1101,22 +1822,32 @@ em_up_ppp() {
         [ -n "$auto_apn" ] && CFG_APN=$auto_apn
     fi
     em_unlock
-    if ! pidof pppd >/dev/null 2>&1; then
-        (
-            umask 077
+    if em_port_busy "$AT_PORT"; then
+        em_stop_pppd
+        sleep 1
+    fi
+    if [ -f "$PPP_TRACE" ] && [ "$(wc -c < "$PPP_TRACE" 2>/dev/null || echo 0)" -gt 65536 ]; then
+        : > "$PPP_TRACE" 2>/dev/null || true
+    fi
+    (
+        umask 077
+        {
             printf 'connect %s\n' "$APP_DIR/evo-modem-dial.sh"
-            printf 'nodefaultroute\nnoauth\nnoipdefault\nlocal\n'
+            printf 'nodetach\nnodefaultroute\nnoauth\nnoipdefault\nlocal\n'
             printf 'novj\nnovjccomp\nipcp-accept-local\nipcp-accept-remote\n'
             printf 'mtu 1420\nmru 1420\nlcp-echo-interval 20\nlcp-echo-failure 5\n'
             printf 'logfile %s\n' "$PPP_TRACE"
             if [ -n "$CFG_USER" ] || [ -n "$CFG_PASS" ]; then
-                printf 'user "%s"\npassword "%s"\n' "$CFG_USER" "$CFG_PASS"
+                _eu=$(printf '%s' "$CFG_USER" | sed 's/\\/\\\\/g; s/"/\\"/g')
+                _ep=$(printf '%s' "$CFG_PASS" | sed 's/\\/\\\\/g; s/"/\\"/g')
+                printf 'user "%s"\npassword "%s"\n' "$_eu" "$_ep"
             fi
-        ) > "$PPP_OPTS" 2>/dev/null || true
-        EVODECK_APN="$CFG_APN" EVODECK_DIALED="$CFG_DIAL" \
-            setsid pppd file "$PPP_OPTS" "$AT_PORT" 115200 </dev/null >/dev/null 2>&1 &
-        note "pppd запущен на $AT_PORT"
-    fi
+        } > "$PPP_OPTS" 2>/dev/null || true
+        chmod 600 "$PPP_OPTS" 2>/dev/null || true
+    )
+    EVODECK_APN="$CFG_APN" EVODECK_DIALED="$CFG_DIAL" \
+        setsid pppd file "$PPP_OPTS" "$AT_PORT" 115200 </dev/null >/dev/null 2>&1 &
+    note "pppd запущен на $AT_PORT"
     if ! em_ppp_await_ip; then
         em_stop_pppd
         rm -f "$PPP_OPTS" 2>/dev/null || true
@@ -1134,9 +1865,19 @@ em_up_ppp() {
     ST_DNS=$ACTIVE_DNS
     ST_STAGE=check
     ST_BAD=
-    em_routes_apply ppp0 "$ACTIVE_IP" ""
+    if ! em_routes_apply ppp0 "$ACTIVE_IP" ""; then
+        em_net_down
+        ST_IFACE=
+        ST_ADDR=
+        ST_GW=
+        ST_DNS=
+        ST_STAGE=dial
+        ST_BAD="ошибка маршрутизации"
+        return 1
+    fi
     setprop net.dns1 "$ACTIVE_DNS" 2>/dev/null || true
-    if em_internet_ok ppp0; then
+    state_store
+    if em_internet_retry ppp0 3; then
         ST_STAGE=connected
         note "ppp0 поднят: $ACTIVE_IP"
         return 0
@@ -1152,26 +1893,51 @@ em_up_ppp() {
 }
 
 em_mbim_up() {
+    ST_STAGE=mbim
     [ -n "$WDM_NODE" ] || { ST_BAD="нет устройства cdc-wdm"; return 1; }
+    if [ -n "$CFG_USER" ] || [ -n "$CFG_PASS" ]; then
+        ST_BAD="MBIM: логин/пароль APN не поддерживаются этим способом"
+        return 1
+    fi
     command -v mbimcli >/dev/null 2>&1 || { ST_BAD="mbimcli не установлен"; return 1; }
     ST_STAGE=mbim
-    connect_out=$(mbimcli -d "$WDM_NODE" --connect="$CFG_APN" 2>&1) || { ST_BAD=$(printf '%s' "$connect_out" | tail -1); return 1; }
-    cfg_out=$(mbimcli -d "$WDM_NODE" --query-ip-configuration 2>&1 || true)
+    connect_out=$(timeout 15 mbimcli -d "$WDM_NODE" --connect="$CFG_APN" 2>&1) || { ST_BAD=$(printf '%s' "$connect_out" | tail -1); return 1; }
+    cfg_out=$(timeout 15 mbimcli -d "$WDM_NODE" --query-ip-configuration 2>&1 || true)
     addr=$(printf '%s\n' "$cfg_out" | awk -F: '/IP address/ {gsub(/ /, "", $2); print $2; exit}')
     gw=$(printf '%s\n' "$cfg_out" | awk -F: '/Gateway/ {gsub(/ /, "", $2); print $2; exit}')
     dns=$(printf '%s\n' "$cfg_out" | awk -F: '/DNS server/ {gsub(/ /, "", $2); print $2; exit}')
+    mask=$(printf '%s\n' "$cfg_out" | awk -F: '/Subnet mask/ {gsub(/ /, "", $2); print $2; exit}')
+    prefix=32
+    case "$mask" in
+        *.*.*.*)
+            bits=0
+            for octet in $(printf '%s' "$mask" | tr '.' ' '); do
+                case "$octet" in
+                    255) bits=$((bits + 8)) ;;
+                    254) bits=$((bits + 7)) ;;
+                    252) bits=$((bits + 6)) ;;
+                    248) bits=$((bits + 5)) ;;
+                    240) bits=$((bits + 4)) ;;
+                    224) bits=$((bits + 3)) ;;
+                    192) bits=$((bits + 2)) ;;
+                    128) bits=$((bits + 1)) ;;
+                esac
+            done
+            [ "$bits" -gt 0 ] && prefix=$bits ;;
+    esac
     if [ -z "$addr" ]; then
-        mbimcli -d "$WDM_NODE" --disconnect >/dev/null 2>&1 || true
+        timeout 15 mbimcli -d "$WDM_NODE" --disconnect >/dev/null 2>&1 || true
         ST_BAD="MBIM не выдал IP"
         return 1
     fi
     ACTIVE_IF=${NET_NAME:-wwan0}
     ip link set "$ACTIVE_IF" up 2>/dev/null || true
-    ip addr replace "$addr/32" dev "$ACTIVE_IF" 2>/dev/null || true
+    ip addr replace "$addr/$prefix" dev "$ACTIVE_IF" 2>/dev/null || true
     [ -n "$gw" ] && ip route replace "$gw/32" dev "$ACTIVE_IF" 2>/dev/null || true
+    ip link set dev "$ACTIVE_IF" mtu "${EVOMOD_MTU:-1400}" 2>/dev/null || true
     ACTIVE_IP=$addr
     ACTIVE_GW=$gw
-    ACTIVE_DNS=${dns:-$gw}
+    ACTIVE_DNS=${dns:-${gw:-$PROBE_ADDR}}
     ST_IFACE=$ACTIVE_IF
     ST_ADDR=$ACTIVE_IP
     ST_GW=$ACTIVE_GW
@@ -1180,9 +1946,26 @@ em_mbim_up() {
     ST_SIM=1
     ST_STAGE=check
     ST_BAD=
-    em_routes_apply "$ACTIVE_IF" "$ACTIVE_IP" "$ACTIVE_GW"
+    em_wait_carrier "$ACTIVE_IF" 5 || true
+    if [ "${stop_flag:-0}" = "1" ]; then
+        em_net_down
+        ACTIVE_IF=; ACTIVE_IP=; ACTIVE_GW=; ACTIVE_DNS=
+        ST_IFACE=; ST_ADDR=; ST_GW=; ST_DNS=; ST_STAGE=search
+        return 1
+    fi
+    if ! em_routes_apply "$ACTIVE_IF" "$ACTIVE_IP" "$ACTIVE_GW"; then
+        em_net_down
+        ST_IFACE=
+        ST_ADDR=
+        ST_GW=
+        ST_DNS=
+        ST_STAGE=mbim
+        ST_BAD="ошибка маршрутизации"
+        return 1
+    fi
     setprop net.dns1 "$ACTIVE_DNS" 2>/dev/null || true
-    if em_internet_ok "$ACTIVE_IF"; then
+    state_store
+    if em_internet_retry "$ACTIVE_IF" 3; then
         ST_STAGE=connected
         note "MBIM поднят: $ACTIVE_IP"
         return 0
@@ -1198,18 +1981,24 @@ em_mbim_up() {
 }
 
 em_qmi_up() {
+    ST_STAGE=qmi
     [ -n "$WDM_NODE" ] || { ST_BAD="нет устройства cdc-wdm"; return 1; }
+    if [ -n "$CFG_USER" ] || [ -n "$CFG_PASS" ]; then
+        ST_BAD="QMI: логин/пароль APN не поддерживаются этим способом"
+        return 1
+    fi
     command -v qmicli >/dev/null 2>&1 || { ST_BAD="qmicli не установлен"; return 1; }
     ST_STAGE=qmi
-    start_out=$(qmicli -d "$WDM_NODE" --wds-start-network="apn=$CFG_APN" --client-no-release-cid 2>&1) || { ST_BAD=$(printf '%s' "$start_out" | tail -1); return 1; }
+    start_out=$(timeout 15 qmicli -d "$WDM_NODE" --wds-start-network="apn=$CFG_APN" --client-no-release-cid 2>&1) || { ST_BAD=$(printf '%s' "$start_out" | tail -1); return 1; }
     QMI_NET=$(printf '%s' "$start_out" | awk -F: '/CID/ {print $2; exit}' | tr -cd '0-9')
-    cfg_out=$(qmicli -d "$WDM_NODE" --wds-get-current-settings 2>&1 || true)
+    state_store
+    cfg_out=$(timeout 15 qmicli -d "$WDM_NODE" --wds-get-current-settings 2>&1 || true)
     addr=$(printf '%s\n' "$cfg_out" | awk -F: '/IPv4 address/ {gsub(/ /, "", $2); print $2; exit}')
     gw=$(printf '%s\n' "$cfg_out" | awk -F: '/IPv4 gateway/ {gsub(/ /, "", $2); print $2; exit}')
     dns=$(printf '%s\n' "$cfg_out" | awk -F: '/IPv4 DNS/ {gsub(/ /, "", $2); print $2; exit}')
     if [ -z "$addr" ]; then
         if [ -n "$QMI_NET" ]; then
-            qmicli -d "$WDM_NODE" --wds-stop-network="$QMI_NET" >/dev/null 2>&1 || true
+            timeout 15 qmicli -d "$WDM_NODE" --wds-stop-network="$QMI_NET" >/dev/null 2>&1 || true
         fi
         QMI_NET=
         ST_BAD="QMI не выдал IP"
@@ -1219,9 +2008,10 @@ em_qmi_up() {
     ip link set "$ACTIVE_IF" up 2>/dev/null || true
     ip addr replace "$addr/32" dev "$ACTIVE_IF" 2>/dev/null || true
     [ -n "$gw" ] && ip route replace "$gw/32" dev "$ACTIVE_IF" 2>/dev/null || true
+    ip link set dev "$ACTIVE_IF" mtu "${EVOMOD_MTU:-1400}" 2>/dev/null || true
     ACTIVE_IP=$addr
     ACTIVE_GW=$gw
-    ACTIVE_DNS=${dns:-$gw}
+    ACTIVE_DNS=${dns:-${gw:-$PROBE_ADDR}}
     ST_IFACE=$ACTIVE_IF
     ST_ADDR=$ACTIVE_IP
     ST_GW=$ACTIVE_GW
@@ -1230,9 +2020,26 @@ em_qmi_up() {
     ST_SIM=1
     ST_STAGE=check
     ST_BAD=
-    em_routes_apply "$ACTIVE_IF" "$ACTIVE_IP" "$ACTIVE_GW"
+    em_wait_carrier "$ACTIVE_IF" 5 || true
+    if [ "${stop_flag:-0}" = "1" ]; then
+        em_net_down
+        ACTIVE_IF=; ACTIVE_IP=; ACTIVE_GW=; ACTIVE_DNS=
+        ST_IFACE=; ST_ADDR=; ST_GW=; ST_DNS=; ST_STAGE=search
+        return 1
+    fi
+    if ! em_routes_apply "$ACTIVE_IF" "$ACTIVE_IP" "$ACTIVE_GW"; then
+        em_net_down
+        ST_IFACE=
+        ST_ADDR=
+        ST_GW=
+        ST_DNS=
+        ST_STAGE=qmi
+        ST_BAD="ошибка маршрутизации"
+        return 1
+    fi
     setprop net.dns1 "$ACTIVE_DNS" 2>/dev/null || true
-    if em_internet_ok "$ACTIVE_IF"; then
+    state_store
+    if em_internet_retry "$ACTIVE_IF" 3; then
         ST_STAGE=connected
         note "QMI поднят: $ACTIVE_IP"
         return 0
@@ -1252,7 +2059,7 @@ em_signal_refresh() {
         net) em_web_signal "$ST_GW" ;;
         mbim)
             if [ -n "$WDM_NODE" ] && command -v mbimcli >/dev/null 2>&1; then
-                out=$(mbimcli -d "$WDM_NODE" --signal-query 2>&1 || true)
+                out=$(timeout 10 mbimcli -d "$WDM_NODE" --signal-query 2>&1 || true)
                 rssi=$(em_int_value "$(printf '%s\n' "$out" | awk -F: '/RSSI/ {print $2; exit}')")
                 case "$rssi" in
                     ''|*[!0-9-]*) ;;
@@ -1261,7 +2068,7 @@ em_signal_refresh() {
             fi ;;
         qmi)
             if [ -n "$WDM_NODE" ] && command -v qmicli >/dev/null 2>&1; then
-                out=$(qmicli -d "$WDM_NODE" --nas-get-signal-info 2>&1 || true)
+                out=$(timeout 10 qmicli -d "$WDM_NODE" --nas-get-signal-info 2>&1 || true)
                 rssi=$(em_int_value "$(printf '%s\n' "$out" | awk -F: '/RSSI/ {print $2; exit}')")
                 case "$rssi" in
                     ''|*[!0-9-]*) ;;
@@ -1271,7 +2078,7 @@ em_signal_refresh() {
         ppp)
             if em_pppd_alive; then
                 if em_lock; then
-                    for candidate in /dev/ttyUSB0 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB3; do
+                    for candidate in /dev/ttyUSB0 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyACM0 /dev/ttyACM1 /dev/ttyACM2 /dev/ttyACM3; do
                         [ -c "$candidate" ] || continue
                         [ "$candidate" = "${ST_ATPORT:-}" ] && continue
                         if em_at_ready "$candidate"; then
@@ -1297,8 +2104,8 @@ em_web_gateway() {
 em_web_login() {
     gw=$1
     mkdir -p "$PIDS" 2>/dev/null
-    ck="$PIDS/web.cookie"
-    hd="$PIDS/web.header"
+    ck="$PRIV_DIR/web.cookie"
+    hd="$PRIV_DIR/web.header"
     (umask 077; curl -s --max-time 5 -c "$ck" -D "$hd" "http://$gw/api/webserver/SesTokInfo" >/dev/null 2>&1) || return 1
     body=$(curl -s --max-time 5 -b "$ck" "http://$gw/api/webserver/SesTokInfo" 2>/dev/null || true)
     ses=$(em_xml_value "$body" SesInfo)
@@ -1312,7 +2119,7 @@ em_web_call() {
     gw=$1
     path=$2
     body=$3
-    ck="$PIDS/web.cookie"
+    ck="$PRIV_DIR/web.cookie"
     if [ -n "${WEB_CREDS:-}" ]; then
         creds=$WEB_CREDS
     else
@@ -1367,7 +2174,7 @@ em_web_ussd_send() {
     reply=$(em_web_call "$gw" /api/ussd/send "$body") || { WEB_CREDS=; echo "MODEM_ERR ussd post failed"; return 1; }
     answer=$(em_xml_value "$reply" content)
     poll_n=0
-    while [ -z "$answer" ] && [ "$poll_n" -lt 4 ]; do
+    while [ -z "$answer" ] && [ "$poll_n" -lt 20 ]; do
         sleep 1
         poll_n=$((poll_n + 1))
         reply=$(em_web_call "$gw" /api/ussd/get '<?xml version="1.0" encoding="UTF-8"?><request></request>' 2>/dev/null || true)
@@ -1382,9 +2189,13 @@ em_web_ussd_send() {
             printf '+CUSD: 0,"%s"\n' "$(printf '%s' "$answer" | tr -d '"')"
         fi
     else
-        printf '%s\n' "$reply"
         resp=$(em_xml_value "$reply" response)
-        [ "$resp" = "OK" ] || return 1
+        if [ "$resp" != "OK" ]; then
+            printf 'MODEM_ERR ussd-failed\n'
+            return 1
+        fi
+        printf 'MODEM_ERR ussd-empty\n'
+        return 1
     fi
 }
 
@@ -1394,8 +2205,9 @@ em_sms_read() {
     output=$(em_at_run "$AT_PORT" 2 'AT+CMGF=1' 'AT+CSCS="UCS2"' 'AT+CMGL="ALL"' 2>/dev/null || true)
     em_unlock
     printf '%s\n' "$output"
-    case "$output" in *ERROR*) return 1 ;; esac
-    return 0
+    case "$output" in *ERROR*|'') return 1 ;; esac
+    case "$output" in *+CMGL:*|*OK*) return 0 ;; esac
+    return 1
 }
 
 em_sms_write() {
@@ -1407,7 +2219,8 @@ em_sms_write() {
     em_unlock
     printf '%s\n' "$output"
     case "$output" in *ERROR*|'') return 1 ;; esac
-    return 0
+    case "$output" in *OK*) return 0 ;; esac
+    return 1
 }
 
 em_ussd_send() {
@@ -1418,33 +2231,50 @@ em_ussd_send() {
     em_unlock
     printf '%s\n' "$output"
     case "$output" in *ERROR*|'') return 1 ;; esac
-    return 0
+    case "$output" in *+CUSD:*) return 0 ;; esac
+    return 1
 }
 
 # --- управление подключением -----------------------------------------------------------
 
 em_try_bring() {
+    [ "${stop_flag:-0}" = "1" ] && return 1
     cfg_load
     [ "$CFG_ENABLED" = "1" ] || return 1
     ST_ENABLED=1
     ST_BAD=
     guard_admit || return 1
     em_modem_poll || { state_clear; ST_STAGE=search; ST_BAD="модем не найден"; return 1; }
+    case "$ST_MODE" in
+        mass|modules|unknown)
+            note "ожидание загрузки модема ($ST_MODE)"
+            if ! em_wait_modem_boot; then
+                [ "${stop_flag:-0}" = "1" ] && return 1
+                em_modem_poll || { ST_BAD="модем не определился"; return 1; }
+            fi ;;
+    esac
+    [ "${stop_flag:-0}" = "1" ] && return 1
     if [ "$ST_MODE" = "mass" ]; then
         ST_STAGE=modeswitch
-        em_switch_mode || { ST_BAD="переключение из storage-режима не удалось"; return 1; }
+        em_switch_mode || {
+            [ "${stop_flag:-0}" = "1" ] && return 1
+            ST_BAD="переключение из storage-режима не удалось"
+            return 1
+        }
+        [ "${stop_flag:-0}" = "1" ] && return 1
         em_modem_poll || { ST_BAD="модем не определился"; return 1; }
     fi
     if [ -z "$NET_NAME" ] && [ -z "$TTY_NAME" ] && [ -z "$WDM_NODE" ]; then
         ST_STAGE=modules
         em_load_stack || true
+        em_bind_serial_driver || true
         em_modem_poll || { ST_BAD="устройство не распознано"; return 1; }
     fi
     case "$ST_MODE" in
         net) em_up_net ;;
         ppp) em_up_ppp ;;
-        mbim) em_mbim_up ;;
-        qmi) em_qmi_up ;;
+        mbim) em_mbim_up || { ACTIVE_MODE=qmi; ST_MODE=qmi; em_qmi_up; } ;;
+        qmi) em_qmi_up || { ACTIVE_MODE=mbim; ST_MODE=mbim; em_mbim_up; } ;;
         *)
             if [ -n "$NET_NAME" ]; then em_up_net
             elif [ -n "$TTY_NAME" ]; then ST_MODE=ppp; em_up_ppp
@@ -1456,21 +2286,41 @@ em_try_bring() {
     return 0
 }
 
+em_pause() {
+    _wait=${1:-1}
+    while [ "$_wait" -gt 0 ] && [ "${stop_flag:-0}" = "0" ]; do
+        sleep 1
+        _wait=$((_wait - 1))
+    done
+}
+
 em_daemon() {
     stop_flag=0
     mkdir -p /dev/evodeck 2>/dev/null
     _dlock=/dev/evodeck/modem.daemon.lock
     if ! mkdir "$_dlock" 2>/dev/null; then
-        _owner=$(cat "$_dlock/pid" 2>/dev/null || true)
+        _owner=
+        _try=0
+        while [ "$_try" -lt 6 ] && [ -z "$_owner" ]; do
+            _owner=$(cat "$_dlock/pid" 2>/dev/null || true)
+            [ -n "$_owner" ] && break
+            sleep 0.2 2>/dev/null || sleep 1
+            _try=$((_try + 1))
+        done
         if [ -n "$_owner" ] && kill -0 "$_owner" 2>/dev/null; then
             exit 0
+        fi
+        if [ -z "$_owner" ]; then
+            sleep 1
+            _owner=$(cat "$_dlock/pid" 2>/dev/null || true)
+            if [ -n "$_owner" ] && kill -0 "$_owner" 2>/dev/null; then exit 0; fi
         fi
         rm -rf "$_dlock" 2>/dev/null || true
         mkdir "$_dlock" 2>/dev/null || exit 0
     fi
     printf '%s\n' "$$" > "$_dlock/pid" 2>/dev/null || true
     printf '%s\n' "$$" > /dev/evodeck/modem.pid 2>/dev/null || true
-    trap 'rm -f /dev/evodeck/modem.pid 2>/dev/null; rm -rf /dev/evodeck/modem.daemon.lock 2>/dev/null' 0
+    trap 'if [ "$(cat /dev/evodeck/modem.pid 2>/dev/null)" = "$$" ]; then rm -f /dev/evodeck/modem.pid 2>/dev/null; fi; if [ "$(cat /dev/evodeck/modem.daemon.lock/pid 2>/dev/null)" = "$$" ]; then rm -rf /dev/evodeck/modem.daemon.lock 2>/dev/null; fi' 0
     trap 'stop_flag=1' TERM INT HUP
     note "демон запущен"
     cfg_load
@@ -1480,12 +2330,15 @@ em_daemon() {
         exit 0
     fi
     ST_ENABLED=1
+    ST_STAGE=search
+    state_store
     if ! guard_admit; then
         state_store
         exit 0
     fi
     fails=0
     pause_until=0
+    pause_wait_plug=0
     last_problem=
     while [ "$stop_flag" = "0" ]; do
         cfg_load
@@ -1501,11 +2354,12 @@ em_daemon() {
         now=$(date +%s 2>/dev/null || echo 0)
         if [ "$pause_until" -gt "$now" ]; then
             state_store
-            if em_modem_poll; then
+            if [ "${pause_wait_plug:-0}" = "1" ] && em_modem_poll; then
                 pause_until=0
+                pause_wait_plug=0
                 continue
             fi
-            sleep 5
+            em_pause 5
             continue
         fi
         if [ -n "$ST_IFACE" ] && [ -n "$ST_ADDR" ]; then
@@ -1556,6 +2410,8 @@ em_daemon() {
                 if [ "$fails" -ge 5 ]; then
                     now=$(date +%s 2>/dev/null || echo 0)
                     pause_until=$((now + 240))
+                    pause_wait_plug=0
+                    if ! em_modem_poll; then pause_wait_plug=1; fi
                     fails=0
                     note "пауза перед повтором 240с"
                 fi
@@ -1563,16 +2419,40 @@ em_daemon() {
         fi
         state_store
         if [ -n "$ST_IFACE" ] && [ -n "$ST_ADDR" ]; then
-            sleep 5
+            em_pause 5
         else
-            sleep 12
+            em_pause 12
         fi
     done
     em_net_down
     note "демон завершён по сигналу"
 }
 
+em_daemon_pids() {
+    ps -A -o PID,ARGS 2>/dev/null | awk '
+        $1 ~ /^[0-9]+$/ && $2 ~ /(^|\/)sh$/ && $3 ~ /(^|\/)evo-modem\.sh$/ && $4 == "daemon" { print $1 }'
+}
+
+em_kill_daemons() {
+    _dpids=$(em_daemon_pids)
+    [ -n "$_dpids" ] || return 0
+    for _p in $_dpids; do kill -TERM -- "-$_p" 2>/dev/null || kill "$_p" 2>/dev/null || true; done
+    _tries=0
+    while [ "$_tries" -lt 30 ]; do
+        _alive=
+        for _p in $_dpids; do [ -d "/proc/$_p" ] && _alive="$_alive $_p"; done
+        [ -z "$_alive" ] && break
+        sleep 0.2 2>/dev/null || sleep 1
+        _tries=$((_tries + 1))
+    done
+    for _p in $_dpids; do
+        [ -d "/proc/$_p" ] && { kill -9 -- "-$_p" 2>/dev/null || kill -9 "$_p" 2>/dev/null || true; }
+    done
+    rm -rf /dev/evodeck/modem.daemon.lock /dev/evodeck/modem.pid 2>/dev/null || true
+}
+
 em_stop_cli() {
+    em_kill_daemons
     cfg_load
     if [ -r "$STATE_PATH" ]; then
         while IFS='=' read -r key val; do
@@ -1587,7 +2467,7 @@ em_stop_cli() {
                 gw) ACTIVE_GW=$val ;;
                 dns) ST_DNS=$val ;;
                 at_port)
-                    case "$val" in /dev/ttyUSB[0-9]*) ST_ATPORT=$val ;; esac ;;
+                    case "$val" in /dev/ttyUSB[0-9]*|/dev/ttyACM[0-9]*) ST_ATPORT=$val ;; esac ;;
                 cdc)
                     case "$val" in /dev/cdc-wdm[0-9]*) WDM_NODE=$val ;; esac ;;
                 qmi_net) QMI_NET=$(printf '%s' "$val" | tr -cd '0-9') ;;
@@ -1595,6 +2475,14 @@ em_stop_cli() {
         done < "$STATE_PATH"
     fi
     em_net_down
+    if [ "${EVOMOD_STOP_QUIET:-0}" = "1" ]; then
+        ST_ENABLED=1
+        state_clear
+        ST_STAGE=search
+        state_store
+        note "остановлено (тихо)"
+        return 0
+    fi
     CFG_ENABLED=0
     ST_ENABLED=0
     state_clear
@@ -1611,6 +2499,30 @@ case "$CMD" in
         echo "MODEM_STOP_OK" ;;
     up|restart)
         cfg_load
+        if [ "$CFG_ENABLED" = "1" ] && [ -r "$APP_DIR/evo-modem-apply.sh" ]; then
+            _apply_out=$(sh "$APP_DIR/evo-modem-apply.sh" restart 2>&1)
+            case "$_apply_out" in
+                *APPLY_OK*)
+                    _w=0
+                    while [ "$_w" -lt 240 ]; do
+                        _st=$(sed -n 's/^stage=//p' "$STATE_PATH" 2>/dev/null | head -1)
+                        _ip=$(sed -n 's/^ip=//p' "$STATE_PATH" 2>/dev/null | head -1)
+                        if [ "$_st" = "connected" ] && [ -n "$_ip" ]; then
+                            echo "MODEM_UP_OK iface=$(sed -n 's/^iface=//p' "$STATE_PATH" | head -1) ip=$_ip"
+                            exit 0
+                        fi
+                        sleep 0.5
+                        _w=$((_w + 1))
+                    done
+                    _st=$(sed -n 's/^stage=//p' "$STATE_PATH" 2>/dev/null | head -1)
+                    _er=$(sed -n 's/^error=//p' "$STATE_PATH" 2>/dev/null | head -1)
+                    echo "MODEM_UP_FAIL stage=$(printf '%s' "$_st" | tr -d '\r') error=$(printf '%s' "$_er" | tr -d '\r')" >&2
+                    exit 1 ;;
+                *) echo "$_apply_out" >&2; exit 1 ;;
+            esac
+        fi
+        em_kill_daemons
+        em_net_down
         [ "$CFG_ENABLED" = "1" ] && ST_ENABLED=1
         if em_try_bring; then
             state_store

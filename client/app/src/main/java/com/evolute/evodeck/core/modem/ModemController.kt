@@ -5,6 +5,8 @@ import android.os.SystemClock
 import com.evolute.evodeck.core.Applier
 import com.evolute.evodeck.core.Deadline
 import com.evolute.evodeck.core.Journal
+import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -22,29 +24,67 @@ object ModemController {
     private val ensuring = AtomicBoolean(false)
     @Volatile private var lastEnsureAt = 0L
 
+    /** Запись конфига через push файла: пароль не попадает в argv shell. */
+    private fun writeConfig(app: Context, settings: ModemSettings, deadline: Deadline) {
+        val local = File(app.cacheDir, "modem.conf.${System.nanoTime()}")
+        val remote = "/data/local/tmp/evodeck/priv/.modem.conf.${System.nanoTime()}"
+        var moved = false
+        try {
+            local.writeText(ModemStore.toConfigText(settings))
+            Applier.shell(app, "mkdir -p /data/local/tmp/evodeck/priv && chmod 700 /data/local/tmp/evodeck/priv", deadline)
+            val err = Applier.pushFile(app, local, remote, 600, deadline)
+            if (err != null) throw IOException("запись конфига: $err")
+            val out = Applier.shell(
+                app,
+                "chmod 600 ${ModemStore.shellQuote(remote)} && mv -f ${ModemStore.shellQuote(remote)} ${ModemStore.shellQuote(ModemStore.CONFIG_PATH)} && rm -f /data/local/tmp/evodeck/run/modem.conf && echo EVOMOD_CONF_OK",
+                deadline
+            )
+            if (!out.contains("EVOMOD_CONF_OK")) throw IOException("запись конфига: нет подтверждения")
+            moved = true
+        } finally {
+            local.delete()
+            if (!moved) {
+                runCatching { Applier.shell(app, "rm -f ${ModemStore.shellQuote(remote)}", Deadline.after(2_000L)) }
+            }
+        }
+    }
+
+    private fun configEnabled(app: Context): Boolean? {
+        val out = runCatching {
+            Applier.shell(
+                app,
+                "grep -m1 '^enabled=' ${ModemStore.shellQuote(ModemStore.CONFIG_PATH)} 2>/dev/null",
+                Deadline.after(5_000L)
+            )
+        }.getOrDefault("")
+        return when {
+            out.contains("enabled=1") -> true
+            out.contains("enabled=0") -> false
+            else -> null
+        }
+    }
+
     /** Вызывается из Applier для тумблера `modem`. */
     @Synchronized
     fun applyToggle(ctx: Context, on: Boolean, deadline: Deadline = Deadline.NONE): String {
         val app = ctx.applicationContext
-        val cur = ModemStore.load(app).copy(enabled = on)
+        // UI/дашборд могли уже перезаписать f_modem: прежнее применённое значение берём из конфига.
+        val prevEnabled = configEnabled(app) ?: !on
+        val prev = ModemStore.load(app).copy(enabled = prevEnabled)
+        val cur = prev.copy(enabled = on)
         ModemStore.save(app, cur)
         val dl = if (deadline.unlimited) Deadline.after(45_000L) else deadline
         return try {
-            Applier.shell(app, ModemStore.writeConfigCommand(cur), dl)
+            writeConfig(app, cur, dl)
             val out = Applier.applyScript(app, APPLY_SCRIPT, dl, if (on) "on" else "off")
             Journal.line("modem: ${if (on) "вкл" else "выкл"} — ${out.trim().lines().lastOrNull().orEmpty()}")
             out
         } catch (t: Throwable) {
-            // Ошибка включения не должна оставлять тумблер/конфиг включёнными:
-            // иначе UI и хранитель продолжают считать функцию активной.
-            if (on) {
-                val off = cur.copy(enabled = false)
-                runCatching { ModemStore.save(app, off) }
-                runCatching {
-                    Applier.shell(app, ModemStore.writeConfigCommand(off), Deadline.after(8_000L))
-                }
-            }
-            throw java.io.IOException(t.message ?: t.javaClass.simpleName, t)
+            runCatching { ModemStore.save(app, prev) }
+            runCatching { writeConfig(app, prev, Deadline.after(8_000L)) }
+            // «apply» сам выберет on/off по восстановленному enabled в конфиге.
+            runCatching { Applier.applyScript(app, APPLY_SCRIPT, Deadline.after(15_000L), "apply") }
+            throw IOException(t.message ?: t.javaClass.simpleName, t)
         }
     }
 
@@ -53,17 +93,29 @@ object ModemController {
     fun saveAndApply(ctx: Context, settings: ModemSettings): String {
         val app = ctx.applicationContext
         val s = settings.sanitized()
-        ModemStore.save(app, s)
+        val prev = ModemStore.load(app)
         val dl = Deadline.after(45_000L)
-        Applier.shell(app, ModemStore.writeConfigCommand(s), dl)
-        // Выключенная функция — никакого запуска: только сохранить параметры.
-        val out = if (s.enabled) {
-            Applier.applyScript(app, APPLY_SCRIPT, dl, "restart")
-        } else {
-            Applier.applyScript(app, APPLY_SCRIPT, dl, "apply")
+        return try {
+            ModemStore.save(app, s)
+            writeConfig(app, s, dl)
+            // Явное сохранение настроек снимает защитную паузу аварийных загрузок модулей.
+            runCatching { Applier.shell(app, "rm -f /data/local/tmp/evodeck/priv/modem.guard", dl) }
+            // Выключенная функция — только сохранить параметры, обвязку не запускаем.
+            if (!s.enabled) {
+                Journal.line("modem: настройки сохранены (выключено)")
+                return "сохранено"
+            }
+            val out = Applier.applyScript(app, APPLY_SCRIPT, dl, "restart")
+            Journal.line("modem: настройки сохранены — ${out.trim().lines().lastOrNull().orEmpty()}")
+            out
+        } catch (t: Throwable) {
+            runCatching { ModemStore.save(app, prev) }
+            runCatching { writeConfig(app, prev, Deadline.after(8_000L)) }
+            runCatching {
+                Applier.applyScript(app, APPLY_SCRIPT, Deadline.after(15_000L), if (prev.enabled) "apply" else "off")
+            }
+            throw IOException(t.message ?: t.javaClass.simpleName, t)
         }
-        Journal.line("modem: настройки сохранены — ${out.trim().lines().lastOrNull().orEmpty()}")
-        return out
     }
 
     @Synchronized
@@ -72,20 +124,36 @@ object ModemController {
         val s = ModemStore.load(app)
         if (!s.enabled) return "функция выключена"
         val dl = Deadline.after(45_000L)
-        Applier.shell(app, ModemStore.writeConfigCommand(s), dl)
+        writeConfig(app, s, dl)
         val out = Applier.applyScript(app, APPLY_SCRIPT, dl, "restart")
         Journal.line("modem: перезапуск — ${out.trim().lines().lastOrNull().orEmpty()}")
         return out
     }
 
+    /** Последнее успешно прочитанное состояние: временный сбой shell не должен мигать «не найден». */
+    @Volatile private var lastState: ModemState? = null
+
     /** Чтение состояния для UI/индикатора. */
     fun readState(ctx: Context): ModemState {
         val enabled = ModemStore.isEnabled(ctx)
-        if (!enabled) return ModemState(enabled = false, stage = "disabled")
-        val raw = runCatching {
+        if (!enabled) {
+            val off = ModemState(enabled = false, stage = "disabled")
+            lastState = off
+            return off
+        }
+        val raw = try {
             Applier.shell(ctx.applicationContext, STATE_READ, Deadline.after(8_000L))
-        }.getOrDefault("")
-        return ModemStateParser.parse(raw).copy(enabled = true)
+        } catch (t: Throwable) {
+            val prev = lastState ?: ModemState(enabled = true)
+            return prev.copy(enabled = true, error = "нет связи с сервисом: ${t.message ?: t.javaClass.simpleName}")
+        }
+        if (raw.isBlank()) {
+            val prev = lastState
+            return (prev ?: ModemState(enabled = true, present = false)).copy(enabled = true, error = "состояние недоступно")
+        }
+        val st = ModemStateParser.parse(raw).copy(enabled = true)
+        lastState = st
+        return st
     }
 
     /** Хранитель: раз в минуту проверяет, что демон и хук индикатора живы (после SystemUI/ребута). */
@@ -100,6 +168,9 @@ object ModemController {
             try {
                 // Конфиг уже записан при включении/сохранении; здесь только проверяем демон и хук.
                 synchronized(ModemController) {
+                    if (configEnabled(app) != true) {
+                        writeConfig(app, ModemStore.load(app), Deadline.after(15_000L))
+                    }
                     Applier.applyScript(app, APPLY_SCRIPT, Deadline.after(45_000L), "apply")
                 }
             } catch (t: Throwable) {
@@ -110,8 +181,10 @@ object ModemController {
         }, "evodeck-modem-ensure").apply { isDaemon = true }.start()
     }
 
+    private val smsLock = Any()
+
     /** Список входящих SMS (AT-порт или HiLink Web API — выбирает скрипт). */
-    fun smsList(ctx: Context): List<ModemSmsMessage> {
+    fun smsList(ctx: Context): List<ModemSmsMessage> = synchronized(smsLock) {
         if (!ModemStore.isEnabled(ctx)) throw IllegalStateException("функция USB-модема выключена")
         val raw = Applier.shell(
             ctx.applicationContext,
@@ -122,12 +195,12 @@ object ModemController {
         if (trimmed.contains("MODEM_ERR")) {
             throw IllegalStateException(trimmed.lines().firstOrNull { it.contains("MODEM_ERR") }.orEmpty())
         }
-        if (trimmed.startsWith("<")) return ModemAtCodec.parseHilinkSms(trimmed)
-        return ModemAtCodec.parseSmsList(trimmed)
+        if (trimmed.startsWith("<")) ModemAtCodec.parseHilinkSms(trimmed)
+        else ModemAtCodec.parseSmsList(trimmed)
     }
 
     /** Отправка SMS. Возвращает краткий ответ модема. */
-    fun sendSms(ctx: Context, number: String, text: String): String {
+    fun sendSms(ctx: Context, number: String, text: String): String = synchronized(smsLock) {
         if (!ModemStore.isEnabled(ctx)) throw IllegalStateException("функция USB-модема выключена")
         val n = number.trim().filter { it.isDigit() || it == '+' }
         if (n.length < 3) throw IllegalArgumentException("неверный номер")
@@ -141,11 +214,11 @@ object ModemController {
         if (out.contains("MODEM_ERR")) throw IllegalStateException(last)
         if (last.isEmpty()) throw IllegalStateException("модем не ответил")
         if (out.contains("ERROR") || !out.contains("OK")) throw IllegalStateException(last.ifEmpty { "модем вернул ERROR" })
-        return last
+        "OK"
     }
 
     /** Отправка USSD и текст ответа оператора. */
-    fun sendUssd(ctx: Context, code: String): String {
+    fun sendUssd(ctx: Context, code: String): String = synchronized(smsLock) {
         if (!ModemStore.isEnabled(ctx)) throw IllegalStateException("функция USB-модема выключена")
         val c = code.trim()
         if (c.isEmpty()) throw IllegalArgumentException("пустой USSD-код")
@@ -174,6 +247,6 @@ object ModemController {
                 }
             )
         }
-        return text
+        text
     }
 }

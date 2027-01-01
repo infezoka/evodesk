@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -87,9 +88,24 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
 
     LaunchedEffect(Unit) {
         while (true) {
-            val s = withContext(Dispatchers.IO) { runCatching { ModemController.readState(ctx) }.getOrElse { ModemState(enabled = ModemStore.isEnabled(ctx)) } }
+            val s = withContext(Dispatchers.IO) { runCatching { ModemController.readState(ctx) }.getOrElse { state } }
             state = s
+            if (!busy) {
+                val on = ModemStore.isEnabled(ctx)
+                if (settings.enabled != on) settings = settings.copy(enabled = on)
+            }
             delay(3000)
+        }
+    }
+
+    fun humanNote(raw: String): String {
+        val last = raw.trim().lines().lastOrNull { it.isNotBlank() }.orEmpty()
+        return when {
+            raw.contains("APPLY_OK") -> "применено"
+            last.contains("сохранено", ignoreCase = true) -> "сохранено"
+            raw.contains("APPLY_FAIL") -> "ошибка применения"
+            last.isNotEmpty() -> last
+            else -> "готово"
         }
     }
 
@@ -98,13 +114,16 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
         busy = true
         note = "применяю…"
         scope.launch {
-            val res = withContext(Dispatchers.IO) { runCatching { action() } }
-            res.onSuccess { note = it.trim().lines().lastOrNull { l -> l.isNotBlank() }.orEmpty().ifEmpty { "готово" } }
-                .onFailure {
-                    note = "ошибка: ${it.message ?: it.javaClass.simpleName}"
-                    revert?.invoke()
-                }
-            busy = false
+            try {
+                val res = withContext(Dispatchers.IO) { runCatching { action() } }
+                res.onSuccess { note = humanNote(it) }
+                    .onFailure {
+                        note = "ошибка: ${it.message ?: it.javaClass.simpleName}"
+                        revert?.invoke()
+                    }
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -146,7 +165,7 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
                 )
             }
             Spacer(Modifier.height(10.dp))
-            Text(state.statusText(), color = if (state.error.isNotEmpty()) EvoDanger else EvoOk, fontSize = 14.sp)
+            Text(state.statusText(), color = statusColor(state), fontSize = 14.sp)
             Text(state.details(), color = EvoMuted, fontSize = 12.sp)
             if (state.error.isNotEmpty()) Text(state.error, color = EvoDanger, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
@@ -158,7 +177,7 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
         Card(title = "Параметры APN") {
             Text("Режим APN", color = EvoMuted, fontSize = 12.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (m in ApnMode.entries) Choice(m.label, settings.apnMode == m) {
+                for (m in ApnMode.entries) Choice(m.label, settings.apnMode == m, enabled = !busy) {
                     settings = settings.copy(apnMode = m)
                 }
             }
@@ -205,7 +224,7 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
 
         Card(title = "Тип модема") {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (t in ModemType.entries) Choice(t.label, settings.type == t) {
+                for (t in ModemType.entries) Choice(t.label, settings.type == t, enabled = !busy) {
                     settings = settings.copy(type = t)
                 }
             }
@@ -217,16 +236,10 @@ private fun ModemSettingsScreen(onBack: () -> Unit) {
 
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TextButton(enabled = !busy, onClick = {
+                val snap = settings
                 apply {
-                    val saved = ModemStore.load(ctx).copy(
-                        enabled = settings.enabled,
-                        apnMode = settings.apnMode,
-                        apn = settings.apn,
-                        user = settings.user,
-                        pass = settings.pass,
-                        dial = settings.dial,
-                        type = settings.type
-                    )
+                    val enabledNow = ModemStore.isEnabled(ctx)
+                    val saved = snap.copy(enabled = enabledNow)
                     ModemController.saveAndApply(ctx, saved)
                 }
             }) { Text("Сохранить", color = EvoAccent, fontWeight = FontWeight.SemiBold) }
@@ -249,18 +262,27 @@ private fun Card(title: String, content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun Choice(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun Choice(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val shape = RoundedCornerShape(12.dp)
     Text(
         label,
-        color = if (selected) EvoFg else EvoMuted,
+        color = if (!enabled) EvoMuted.copy(alpha = 0.5f) else if (selected) EvoFg else EvoMuted,
         fontSize = 13.sp,
         modifier = Modifier.clip(shape)
             .background(if (selected) EvoAccent.copy(alpha = 0.22f) else EvoCard)
             .border(1.dp, if (selected) EvoAccent else EvoLine, shape)
-            .clickable { onClick() }
+            .clickable(enabled = enabled) { onClick() }
             .padding(horizontal = 12.dp, vertical = 8.dp)
     )
+}
+
+private fun statusColor(s: ModemState): Color = when {
+    !s.enabled -> EvoMuted
+    s.error.isNotEmpty() -> EvoDanger
+    !s.present -> EvoMuted
+    !s.hasSim || !s.registered -> EvoDanger
+    s.ip.isNotEmpty() -> EvoOk
+    else -> EvoMuted
 }
 
 private typealias ColumnScope = androidx.compose.foundation.layout.ColumnScope

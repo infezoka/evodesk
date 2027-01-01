@@ -79,9 +79,10 @@ private fun ModemMessagingScreen(onBack: () -> Unit) {
     var tab by remember { mutableStateOf(MsgTab.SMS) }
     var smsMode by remember { mutableStateOf(SmsMode.INBOX) }
     var inbox by remember { mutableStateOf<List<ModemSmsMessage>>(emptyList()) }
-    var outbox by remember { mutableStateOf(ModemHistoryStore.outgoing(ctx)) }
+    var outbox by remember { mutableStateOf<List<ModemSmsMessage>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
-    var note by remember { mutableStateOf("") }
+    var inboxNote by remember { mutableStateOf("") }
+    var actionNote by remember { mutableStateOf("") }
     var number by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
     var ussd by remember { mutableStateOf("") }
@@ -91,22 +92,25 @@ private fun ModemMessagingScreen(onBack: () -> Unit) {
     fun loadInbox() {
         if (!enabled || loading || !state.present) return
         loading = true
-        note = "загружаю входящие…"
+        inboxNote = "загружаю входящие…"
         scope.launch {
-            val res = withContext(Dispatchers.IO) { runCatching { ModemController.smsList(ctx) } }
-            res.onSuccess { inbox = it; note = if (it.isEmpty()) "входящих SMS нет" else "входящих: ${it.size}" }
-                .onFailure { note = "ошибка: ${it.message ?: it.javaClass.simpleName}" }
-            loading = false
+            try {
+                val res = withContext(Dispatchers.IO) { runCatching { ModemController.smsList(ctx) } }
+                res.onSuccess { inbox = it; inboxNote = if (it.isEmpty()) "входящих SMS нет" else "входящих: ${it.size}" }
+                    .onFailure { inboxNote = "ошибка: ${it.message ?: it.javaClass.simpleName}" }
+            } finally {
+                loading = false
+            }
         }
     }
 
     LaunchedEffect(Unit) {
+        outbox = withContext(Dispatchers.IO) { runCatching { ModemHistoryStore.outgoing(ctx) }.getOrDefault(emptyList()) }
         while (true) {
             enabled = ModemStore.isEnabled(ctx)
             if (enabled && !busy) {
                 state = withContext(Dispatchers.IO) {
-                    runCatching { ModemController.readState(ctx) }
-                        .getOrElse { com.evolute.evodeck.core.modem.ModemState(enabled = true) }
+                    runCatching { ModemController.readState(ctx) }.getOrElse { state }
                 }
             } else if (!enabled) {
                 state = com.evolute.evodeck.core.modem.ModemState(enabled = false, stage = "disabled")
@@ -117,7 +121,14 @@ private fun ModemMessagingScreen(onBack: () -> Unit) {
 
     LaunchedEffect(enabled, state.present) {
         if (enabled && state.present) loadInbox()
-        outbox = ModemHistoryStore.outgoing(ctx)
+        outbox = withContext(Dispatchers.IO) { runCatching { ModemHistoryStore.outgoing(ctx) }.getOrDefault(emptyList()) }
+    }
+
+    LaunchedEffect(enabled, state.present) {
+        while (enabled && state.present) {
+            kotlinx.coroutines.delay(15_000)
+            if (enabled && state.present && !loading && !busy) loadInbox()
+        }
     }
 
     Column(
@@ -150,9 +161,13 @@ private fun ModemMessagingScreen(onBack: () -> Unit) {
             }
             when (smsMode) {
                 SmsMode.INBOX -> {
-                    TextButton(enabled = !loading, onClick = { loadInbox() }) { Text("Обновить", color = EvoAccent) }
-                    if (inbox.isEmpty()) Text(note.ifEmpty { "Входящих SMS нет" }, color = EvoMuted)
-                    for (m in inbox) SmsCard(m.sender, m.date, m.text, m.status)
+                    TextButton(enabled = !loading && !busy, onClick = { loadInbox() }) { Text("Обновить", color = EvoAccent) }
+                    if (inboxNote.isNotEmpty()) Text(inboxNote, color = EvoMuted, fontSize = 12.sp)
+                    if (inbox.isEmpty()) {
+                        if (inboxNote.isEmpty()) Text("Входящих SMS нет", color = EvoMuted)
+                    } else {
+                        for (m in inbox) SmsCard(m.sender, m.date, m.text, smsStatusLabel(m.status))
+                    }
                 }
                 SmsMode.OUTBOX -> {
                     if (outbox.isEmpty()) Text("Исходящих SMS пока нет", color = EvoMuted)
@@ -174,35 +189,45 @@ private fun ModemMessagingScreen(onBack: () -> Unit) {
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TextButton(enabled = !busy, onClick = {
+                        TextButton(enabled = !busy && !loading, onClick = {
                             if (busy) return@TextButton
                             busy = true
-                            note = "отправляю…"
+                            actionNote = "отправляю…"
                             val n = number
                             val t = text
+                            val cleanNumber = n.trim().filter { it.isDigit() || it == '+' }
                             scope.launch {
-                                val res = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val r = ModemController.sendSms(ctx, n.trim(), t)
-                                        ModemHistoryStore.addOutgoing(ctx, n.trim().filter { it.isDigit() || it == '+' }, t, "отправлено: $r")
-                                        r
+                                try {
+                                    val res = withContext(Dispatchers.IO) {
+                                        runCatching { ModemController.sendSms(ctx, n.trim(), t) }
                                     }
-                                }
-                                res.onSuccess {
-                                    note = "отправлено"
-                                    text = ""
-                                    outbox = withContext(Dispatchers.IO) { ModemHistoryStore.outgoing(ctx) }
-                                }.onFailure {
-                                    withContext(Dispatchers.IO) {
-                                        ModemHistoryStore.addOutgoing(ctx, n.trim().filter { it.isDigit() || it == '+' }, t, "ошибка: ${it.message}")
+                                    res.onSuccess {
+                                        actionNote = "отправлено"
+                                        text = ""
+                                        val list = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                if (cleanNumber.length >= 3) ModemHistoryStore.addOutgoing(ctx, cleanNumber, t, "отправлено")
+                                                ModemHistoryStore.outgoing(ctx)
+                                            }.getOrNull()
+                                        }
+                                        if (list != null) outbox = list
+                                    }.onFailure { err ->
+                                        val msg = err.message ?: err.javaClass.simpleName
+                                        val list = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                if (cleanNumber.length >= 3) ModemHistoryStore.addOutgoing(ctx, cleanNumber, t, "ошибка: $msg")
+                                                ModemHistoryStore.outgoing(ctx)
+                                            }.getOrNull()
+                                        }
+                                        if (list != null) outbox = list
+                                        actionNote = "ошибка: $msg"
                                     }
-                                    outbox = withContext(Dispatchers.IO) { ModemHistoryStore.outgoing(ctx) }
-                                    note = "ошибка: ${it.message}"
+                                } finally {
+                                    busy = false
                                 }
-                                busy = false
                             }
                         }) { Text("Отправить", color = EvoAccent, fontWeight = FontWeight.SemiBold) }
-                        if (note.isNotEmpty()) Text(note, color = EvoMuted, fontSize = 12.sp)
+                        if (actionNote.isNotEmpty()) Text(actionNote, color = EvoMuted, fontSize = 12.sp)
                     }
                 }
             }
@@ -216,23 +241,28 @@ private fun ModemMessagingScreen(onBack: () -> Unit) {
                 modifier = Modifier.fillMaxWidth()
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TextButton(enabled = !busy, onClick = {
+                TextButton(enabled = !busy && !loading, onClick = {
                     if (busy) return@TextButton
                     val code = ussd.trim()
-                    if (code.isEmpty()) { note = "введите USSD-код"; return@TextButton }
+                    if (code.isEmpty()) { actionNote = "введите USSD-код"; return@TextButton }
                     busy = true
-                    note = "отправляю…"
+                    actionNote = "отправляю…"
                     scope.launch {
-                        val res = withContext(Dispatchers.IO) { runCatching { ModemController.sendUssd(ctx, code) } }
-                        res.onSuccess {
-                            ussdAnswer = "$code\n$it"
-                            ModemHistoryStore.setLastUssd(ctx, code, it)
-                            note = "ответ получен"
-                        }.onFailure { note = "ошибка: ${it.message}" }
-                        busy = false
+                        try {
+                            val res = withContext(Dispatchers.IO) { runCatching { ModemController.sendUssd(ctx, code) } }
+                            res.onSuccess { ans ->
+                                ussdAnswer = "$code\n$ans"
+                                withContext(Dispatchers.IO) { runCatching { ModemHistoryStore.setLastUssd(ctx, code, ans) } }
+                                actionNote = "ответ получен"
+                            }.onFailure { err ->
+                                actionNote = "ошибка: ${err.message ?: err.javaClass.simpleName}"
+                            }
+                        } finally {
+                            busy = false
+                        }
                     }
                 }) { Text("Отправить", color = EvoAccent, fontWeight = FontWeight.SemiBold) }
-                if (note.isNotEmpty()) Text(note, color = EvoMuted, fontSize = 12.sp)
+                if (actionNote.isNotEmpty()) Text(actionNote, color = EvoMuted, fontSize = 12.sp)
             }
             if (ussdAnswer.isNotEmpty()) {
                 val shape = RoundedCornerShape(16.dp)
@@ -263,6 +293,12 @@ private fun TabButton(label: String, selected: Boolean, onClick: () -> Unit) {
     )
 }
 
+private fun smsStatusLabel(raw: String): String = when (raw.trim().lowercase()) {
+    "rec unread", "unread" -> "не прочитано"
+    "rec read", "read" -> "прочитано"
+    else -> raw
+}
+
 @Composable
 private fun SmsCard(sender: String, date: String, body: String, status: String) {
     val shape = RoundedCornerShape(14.dp)
@@ -276,6 +312,9 @@ private fun SmsCard(sender: String, date: String, body: String, status: String) 
             Text(date, color = EvoMuted, fontSize = 11.sp)
         }
         Text(body, color = EvoOk, fontSize = 14.sp)
-        if (status.isNotEmpty()) Text(status, color = EvoDanger.copy(alpha = 0.85f), fontSize = 11.sp)
+        if (status.isNotEmpty()) {
+            val color = if (status.startsWith("ошибка", ignoreCase = true)) EvoDanger.copy(alpha = 0.85f) else EvoMuted
+            Text(status, color = color, fontSize = 11.sp)
+        }
     }
 }

@@ -70,12 +70,18 @@ class ModemModelsTest {
         assertTrue(ModemStateParser.parseRegistered("+CREG: 0,1\r\n+CGREG: 0,5"))
         assertFalse(ModemStateParser.parseRegistered("+CREG: 0,2"))
         assertTrue(ModemStateParser.parseSimReady("+CPIN: READY"))
+        assertTrue(ModemStateParser.parseSimReady("\r\n+CPIN: READY\r\nOK"))
         assertFalse(ModemStateParser.parseSimReady("+CPIN: SIM PIN"))
+        assertFalse(ModemStateParser.parseSimReady("+CPIN: NOT READY"))
+        assertFalse(ModemStateParser.parseSimReady("+CPIN: READY\r\nERROR"))
         val cops = "+COPS: 0,0,\"MTS RUS\",7"
         assertEquals("LTE", ModemStateParser.parseCops(cops))
         assertEquals("MTS RUS", ModemStateParser.parseOperator(cops))
         assertEquals("2G", ModemStateParser.parseCops("+COPS: 0,0,\"MTS\",0"))
         assertEquals("3G", ModemStateParser.parseCops("+COPS: 0,0,\"MTS\",2"))
+        assertEquals("LTE", ModemStateParser.normalizeNetType("E-UTRAN TDD"))
+        assertEquals("5G", ModemStateParser.normalizeNetType("5G NR"))
+        assertEquals("LTE", ModemStateParser.normalizeNetType("LTE"))
     }
 
     @Test
@@ -91,6 +97,8 @@ class ModemModelsTest {
         ).sanitized()
         assertEquals("internet", s.apn)
         assertEquals("p", s.pass)
+        val quoted = ModemSettings(pass = "p\"a\\s s").sanitized()
+        assertEquals("p\"a\\s s", quoted.pass)
         assertEquals("*99#", s.dial)
         val text = ModemStore.toConfigText(s)
         assertTrue(text.contains("enabled=1"))
@@ -128,9 +136,13 @@ class ModemModelsTest {
         assertNull(ModemAtCodec.parseUssd("ERROR"))
         assertEquals("Баланс: 100", ModemAtCodec.parseUssd("+CUSD: 0,\"Баланс: 100\",15"))
         // Числовой UCS2-hex без букв A-F и обычная цифровая строка не должны путаться.
-        assertEquals("100", ModemAtCodec.decodeQuoted(ModemAtCodec.toUcs2Hex("100")))
+        assertEquals("100", ModemAtCodec.decodeQuoted(ModemAtCodec.toUcs2Hex("100"), true))
         assertEquals("100", ModemAtCodec.parseUssd("+CUSD: 0,\"${ModemAtCodec.toUcs2Hex("100")}\",15"))
         assertEquals("1234", ModemAtCodec.decodeQuoted("1234"))
+        assertEquals("😀", ModemAtCodec.decodeQuoted(ModemAtCodec.toUcs2Hex("😀"), true))
+        assertEquals("你好", ModemAtCodec.decodeQuoted(ModemAtCodec.toUcs2Hex("你好"), true))
+        assertEquals("你好，世界", ModemAtCodec.decodeQuoted(ModemAtCodec.toUcs2Hex("你好，世界"), true))
+        assertEquals("❤️", ModemAtCodec.decodeQuoted(ModemAtCodec.toUcs2Hex("❤️"), true))
     }
 
     @Test

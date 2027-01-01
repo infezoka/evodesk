@@ -4,6 +4,9 @@ import android.content.Context
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** Локальный журнал исходящих SMS и последних USSD-ответов (с ограниченными правами файла). */
 object ModemHistoryStore {
@@ -40,7 +43,7 @@ object ModemHistoryStore {
             0,
             ModemSmsMessage(
                 sender = number,
-                date = System.currentTimeMillis().toString(),
+                date = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date()),
                 text = text,
                 incoming = false,
                 status = status
