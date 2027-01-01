@@ -100,8 +100,8 @@ class WheelExecutor(
      */
     private fun carMode(cmd: String, label: String, detail: String): Outcome {
         scope.launch {
-            val r = withContext(Dispatchers.IO) {
-                carModeLock.withLock { com.evolute.evodeck.core.CarModeBridge.send(ctx, cmd) }
+            val r = carModeLock.withLock {
+                withContext(Dispatchers.IO) { com.evolute.evodeck.core.CarModeBridge.send(ctx, cmd) }
             }
             log("$label: ${r.ifBlank { "нет ответа" }}")
         }
