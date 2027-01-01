@@ -86,6 +86,36 @@ class DiagBundleTest {
         assertTrue(DiagBundle.describe(files).startsWith("3 файл"))
     }
 
+    @Test
+    fun extrasOverrideDiskSnapshotsWithoutDuplicates() {
+        val src = tmp.newFolder("files-override")
+        val trips = File(src, "trips").apply { mkdirs() }
+        File(trips, "live.stats").writeText("v=2\nstartWall=1\nendWall=2\nold\n")
+        File(src, "vehicle.json").writeText("{\"old\":true}")
+        File(src, "journal.log").writeText("j\n")
+        val out = tmp.newFolder("out-override")
+        val live = File(out, "live.stats").apply { writeText("v=2\nstartWall=1\nendWall=2\nfresh\n") }
+        val vehicle = File(out, "vehicle.json").apply { writeText("{\"fresh\":true}") }
+        val files = DiagBundle.prepare(src, out, emptyList(), masked, listOf(live, vehicle))
+        val names = files.map { it.name }
+        assertEquals(names.size, names.toSet().size)
+        assertEquals("свежий RAM-снимок приоритетнее диска",
+            "fresh", files.first { it.name == "live.stats" }.readText().lines().first { it == "fresh" || it == "old" })
+        assertEquals("{\"fresh\":true}", files.first { it.name == "vehicle.json" }.readText())
+    }
+
+    @Test
+    fun extraVirtualLiveStatsOverridesMissingFile() {
+        val src = tmp.newFolder("files-virtual")
+        val trips = File(src, "trips").apply { mkdirs() }
+        File(src, "journal.log").writeText("j\n")
+        val out = tmp.newFolder("out-virtual")
+        val live = File(out, "live.stats").apply { writeText("v=2\nstartWall=1\nendWall=2\n") }
+        val files = DiagBundle.prepare(src, out, emptyList(), masked, listOf(live))
+        assertTrue(files.any { it.name == "live.stats" && it.readText().contains("startWall=1") })
+        assertFalse(File(trips, "live.stats").exists())
+    }
+
     /** M13: VIN есть — серийник всё равно маскируется (раньше брали одно из двух). */
     @Test
     fun redactsBothVinAndSerial() {

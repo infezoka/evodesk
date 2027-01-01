@@ -39,7 +39,7 @@ object ClusterGauge {
     fun kindColor(kind: ClusterWidget.Kind): Int = when (kind) {
         ClusterWidget.Kind.CLOCK, ClusterWidget.Kind.SPEED -> COLOR_ACCENT
         ClusterWidget.Kind.POWER, ClusterWidget.Kind.CONSUMPTION,
-        ClusterWidget.Kind.RPM, ClusterWidget.Kind.FUEL,
+        ClusterWidget.Kind.RPM, ClusterWidget.Kind.TACHO, ClusterWidget.Kind.FUEL,
         ClusterWidget.Kind.ENERGY -> COLOR_ACCENT2
         ClusterWidget.Kind.BATTERY, ClusterWidget.Kind.RANGE, ClusterWidget.Kind.GEAR -> COLOR_OK
         ClusterWidget.Kind.TEMP, ClusterWidget.Kind.COOLANT -> COLOR_WARN

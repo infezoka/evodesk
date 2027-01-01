@@ -364,7 +364,23 @@ object DiagBundle {
     fun prepare(srcDir: File, outDir: File, ids: List<String>, masked: String, extra: List<File> = emptyList()): List<File> {
         outDir.mkdirs()
         val out = ArrayList<File>()
-        for (f in select(srcDir) + extra.filter { it.isFile && it.length() > 0 }) {
+        val extraLive = extra.filter { it.isFile && it.length() > 0 }.associateBy { it.name }.toMutableMap()
+        if ("live.stats" !in extraLive) {
+            runCatching { com.evolute.evodeck.core.trip.TripStore.readLiveFromBus(300L) }
+                .getOrNull()
+                ?.takeIf { com.evolute.evodeck.core.trip.TripStore.isFresh(it, System.currentTimeMillis()) }
+                ?.let { st ->
+                    val f = File(outDir, "live.stats")
+                    if (runCatching { f.writeText(com.evolute.evodeck.core.trip.TripStatsCodec.fileText(st)) }.isSuccess) {
+                        extraLive["live.stats"] = f
+                    }
+                }
+        }
+        val merged = ArrayList<File>()
+        val src = select(srcDir)
+        for (f in src) merged += extraLive[f.name] ?: f
+        for (f in extraLive.values) if (merged.none { it.name == f.name }) merged += f
+        for (f in merged) {
             // Текст читается целиком до записи: dst == f (extra уже в outDir) безопасно.
             val text = runCatching { readTail(f) }.getOrNull() ?: continue
             out += writeText(outDir, f.name, text, ids, masked)

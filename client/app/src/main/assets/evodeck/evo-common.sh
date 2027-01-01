@@ -46,10 +46,18 @@ _evo_pm=0        # pid-маркер вне tmpfs: сверяем его загр
 _evo_bid=        # boot_id текущей загрузки
 _evo_bootf=      # $RUN/<TAG>.mark-boot: в какой загрузке маркер обнуляли/подтверждали мы
 
-mkdir -p "$AGENTS" "$BIN" "$RUN" "$LOGS" "$PIDS" "$HOLDS" 2>/dev/null
-chmod 755 "$BASE" "$AGENTS" "$BIN" 2>/dev/null
-chmod 777 "$RUN" "$LOGS" "$PIDS" 2>/dev/null
-chmod 755 "$HOLDS" 2>/dev/null
+# Создаём/правим права только у отсутствующих каталогов: повторный mkdir/chmod на каждом
+# запуске скрипта — лишние метаданные флэша.
+for _d in "$AGENTS" "$BIN" "$RUN" "$LOGS" "$PIDS" "$HOLDS"; do
+    if [ ! -d "$_d" ]; then
+        mkdir -p "$_d" 2>/dev/null
+        case "$_d" in
+            "$RUN"|"$LOGS"|"$PIDS") chmod 777 "$_d" 2>/dev/null ;;
+            *) chmod 755 "$_d" 2>/dev/null ;;
+        esac
+    fi
+done
+[ -d "$BASE" ] || chmod 755 "$BASE" 2>/dev/null
 
 evo_sleep() { sleep 0.5 2>/dev/null || sleep 1; }
 
@@ -83,6 +91,8 @@ evo_put() {
     _ev=$1
     shift
     for _ef in "$@"; do
+        evo_read "$_ef"
+        [ "$EVO_VAL" = "$_ev" ] && continue
         if ! { printf '%s\n' "$_ev" > "$_ef.new.$$" && chmod 666 "$_ef.new.$$" &&
                 mv -f "$_ef.new.$$" "$_ef"; } 2>/dev/null; then
             rm -f "$_ef.new.$$" 2>/dev/null
@@ -101,6 +111,8 @@ evo_put_live() {
     _ev=$1
     shift
     for _ef in "$@"; do
+        evo_read "$_ef"
+        [ "$EVO_VAL" = "$_ev" ] && continue
         { printf '%s\n' "$_ev" > "$_ef"; } 2>/dev/null
         chmod 666 "$_ef" 2>/dev/null
     done
@@ -109,6 +121,11 @@ evo_put_live() {
 
 # Журнал создаём заранее и открываем на запись: агент дописывает его из процесса хоста, а
 # создать файл сам может не суметь.
+# Строки evo_log пишутся всегда: по метке запуска и `installed` скрипты узнают, что помощник
+# поднялся, а по INJECT_FAIL — причину отказа. Тумблер (script-log.on в run/) включает только
+# объёмное: хвосты logcat, вывод инжектора и журналы хуков.
+evo_log_enabled() { [ -f "$RUN/script-log.on" ]; }
+
 evo_log_init() {
     [ "$LOG" = /dev/null ] && return 0
     [ -f "$LOG" ] || { : > "$LOG"; } 2>/dev/null
@@ -443,7 +460,7 @@ evo_se_open() {
     fi
     trap '_evo_se_cleanup' EXIT
     trap 'exit 1' INT TERM HUP
-    [ "$OLD" = Enforcing ] && evo_se_owe
+    [ "$OLD" = Permissive ] || evo_se_owe
     setenforce 0 2>/dev/null
     return 0
 }

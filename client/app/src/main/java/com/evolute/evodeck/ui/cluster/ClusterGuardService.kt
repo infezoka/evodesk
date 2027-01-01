@@ -19,7 +19,8 @@ import android.util.Log
  * Сторож приборки.
  *
  * Overlay-режим: :cluster привязывается к сторожу и шлёт Messenger-beat каждые 500 мс.
- * Превью Activity: файловый heartbeat (Activity не может держать binder через смерть).
+ * Превью Activity: тоже привязывается к сторожу и шлёт Messenger-beat; файловый
+ * heartbeat не используется (превью не показывается, если сторож недоступен).
  * При пропаже сигнала сторож убивает процесс-владелец слоя.
  */
 class ClusterGuardService : Service() {
@@ -30,6 +31,7 @@ class ClusterGuardService : Service() {
     private var staleHits = 0
 
     private var bound = false
+    private var cleanBye = false
     private var binderBeat = 0L
     private var binderPid = 0
     private var binderSince = 0L
@@ -38,14 +40,21 @@ class ClusterGuardService : Service() {
         override fun handleMessage(msg: Message) {
             when (msg.what) {
                 MSG_BEAT -> {
+                    cleanBye = false
+                    val now = SystemClock.uptimeMillis()
                     if (!bound) {
                         bound = true
-                        binderSince = SystemClock.uptimeMillis()
+                        binderSince = now
+                        staleHits = 0
+                        // Первый сигнал мог опоздать к grace: без возобновления опроса
+                        // сторож оставался бы привязанным, но больше не проверял слой.
+                        handler.removeCallbacks(check)
+                        if (!restoring) handler.postDelayed(check, 1_000)
                     }
-                    binderBeat = SystemClock.uptimeMillis()
+                    binderBeat = now
                     binderPid = msg.arg1
                 }
-                MSG_BYE -> bound = false
+                MSG_BYE -> { bound = false; cleanBye = true }
             }
         }
     })
@@ -54,47 +63,43 @@ class ClusterGuardService : Service() {
         override fun run() {
             if (restoring) return
             val now = SystemClock.uptimeMillis()
-
-            if (bound) {
-                val grace = now - startedAt < GRACE_MS || now - binderSince < GRACE_MS
-                val stale = binderPid <= 0 || now - binderBeat > ClusterSafety.STALE_MS
-                if (!grace && stale) {
-                    staleHits++
-                    if (staleHits < 2) { handler.postDelayed(this, 1_000); return }
+            val decision = ClusterGuardPolicy.decide(
+                ClusterGuardPolicy.State(
+                    now = now,
+                    startedAt = startedAt,
+                    bound = bound,
+                    cleanBye = cleanBye,
+                    binderSince = binderSince,
+                    binderBeat = binderBeat,
+                    binderPid = binderPid,
+                    staleHits = staleHits,
+                    sessionOpen = ClusterSafety.isSessionOpen(this@ClusterGuardService)
+                )
+            )
+            staleHits = decision.staleHits
+            when (decision.action) {
+                ClusterGuardPolicy.Action.WAIT -> handler.postDelayed(this, decision.delayMs)
+                ClusterGuardPolicy.Action.STOP -> stopSelf()
+                ClusterGuardPolicy.Action.RESTORE_PID -> {
                     restoring = true
+                    val pid = binderPid
                     Thread {
                         ClusterSafety.noteCrash(this@ClusterGuardService)
-                        ClusterSafety.killPid(binderPid)
+                        ClusterSafety.killPid(pid)
                         ClusterSafety.endCrash(this@ClusterGuardService)
                         stopSelf()
                     }.start()
-                    return
                 }
-            } else {
-                val last = ClusterSafety.lastBeat(this@ClusterGuardService)
-                if (last == -1L) { stopSelf(); return }
-                val grace = now - startedAt < GRACE_MS
-                val stale = last <= 0L || now - last > ClusterSafety.STALE_MS
-                if (!grace && stale) {
-                    staleHits++
-                    if (staleHits < 2) { handler.postDelayed(this, 1_000); return }
+                ClusterGuardPolicy.Action.RESTORE_TARGET -> {
                     restoring = true
                     Thread {
                         ClusterSafety.noteCrash(this@ClusterGuardService)
-                        val target = ClusterSafety.target(this@ClusterGuardService)
-                        var ok = false
-                        for (i in 0 until 3) {
-                            if (ClusterSafety.restore(this@ClusterGuardService, target)) { ok = true; break }
-                            Thread.sleep(800)
-                        }
+                        ClusterSafety.restore(this@ClusterGuardService, ClusterSafety.target(this@ClusterGuardService))
                         ClusterSafety.endCrash(this@ClusterGuardService)
                         stopSelf()
                     }.start()
-                    return
                 }
             }
-            staleHits = 0
-            handler.postDelayed(this, 1_000)
         }
     }
 
@@ -117,7 +122,10 @@ class ClusterGuardService : Service() {
         return START_NOT_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder = messenger.binder
+    override fun onBind(intent: Intent?): IBinder {
+        cleanBye = false
+        return messenger.binder
+    }
 
     override fun onUnbind(intent: Intent?): Boolean {
         // Восстановление уже засчитало это зависание (noteCrash в потоке check):
@@ -128,11 +136,12 @@ class ClusterGuardService : Service() {
             return false
         }
         bound = false
-        // Если клиент ушёл не через чистый endClean — это сбой.
-        if (ClusterSafety.lastBeat(this) != -1L) {
+        // Если клиент ушёл не через чистый endClean/MSG_BYE — это сбой.
+        if (ClusterGuardPolicy.noteCrashOnUnbind(restoring, cleanBye, ClusterSafety.lastBeat(this))) {
             ClusterSafety.noteCrash(this)
             ClusterSafety.endCrash(this)
         }
+        cleanBye = false
         handler.removeCallbacks(check)
         stopSelf()
         return false
@@ -172,7 +181,6 @@ class ClusterGuardService : Service() {
         private const val TAG = "ClusterGuard"
         private const val CHANNEL = "evodeck_cluster_guard"
         private const val NOTIF_ID = 4181
-        private const val GRACE_MS = 6_000L
 
         fun start(ctx: android.content.Context) {
             val i = Intent(ctx, ClusterGuardService::class.java)

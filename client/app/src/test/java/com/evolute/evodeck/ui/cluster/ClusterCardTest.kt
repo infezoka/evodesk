@@ -45,7 +45,7 @@ class ClusterCardTest {
 
     @Test
     fun allCardsOfOneSizeShareTheSameFrame() {
-        val l = kinds.filter { it != Kind.BRAKE && it != Kind.DOORS }
+        val l = kinds.filter { it != Kind.BRAKE && it != Kind.DOORS && it != Kind.TACHO }
             .map { ClusterCardStyle.layout(it, 102f, 75f) }
         assertEquals(1, l.map { it.labelSize to it.labelBaseline }.toSet().size)
         assertEquals(1, l.map { it.padH to it.padV }.toSet().size)

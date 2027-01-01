@@ -90,6 +90,19 @@ object FogBrakeRuntime {
         reloadFromStore(app, fromBroadcast = false)
     }
 
+    /** Держатель потока машины для работающей автоматики ПТФ. */
+    const val FEED_OWNER = "fogbrake"
+
+    /**
+     * Явно держит поток машины, пока автоматика ПТФ включена: главный экран может
+     * закрыться, а мосту ПТФ данные нужны. Выключение автоматики отпускает держателя.
+     */
+    fun holdFeed(ctx: Context, on: Boolean) {
+        val app = ctx.applicationContext
+        if (on) VehicleGateway.start(app, owner = FEED_OWNER)
+        else if (VehicleGateway.holds(FEED_OWNER)) VehicleGateway.stop(FEED_OWNER)
+    }
+
     @Synchronized
     private fun reloadFromStore(app: Context, fromBroadcast: Boolean) {
         val st = FogBrakeStore(app)

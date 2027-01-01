@@ -203,6 +203,7 @@ object ClusterCardText {
         Kind.RANGE -> listOf("Запас хода", "Запас")
         Kind.CONSUMPTION -> listOf("Расход")
         Kind.BRAKE -> listOf("Тормоз")
+        Kind.TACHO -> listOf("Тахометр")
         Kind.RPM -> listOf("Обороты ДВС", "ДВС")
         Kind.COOLANT -> listOf("Температура ОЖ", "Темп. ОЖ", "ОЖ")
         Kind.GEAR -> listOf("Передача", "КПП")
@@ -227,6 +228,7 @@ object ClusterCardText {
         Kind.COOLANT -> "108°C"
         Kind.VOLTAGE -> "488 В"
         Kind.RANGE -> "1888 км"
+        Kind.TACHO -> "0000"
         Kind.RPM -> "8888"
         Kind.GEAR -> "88?"
         Kind.ENERGY -> "188.8 кВт"
@@ -277,8 +279,12 @@ data class ClusterData(
     val rpmProven: Boolean? = null,
     val coolant: Double? = null,
     val brake: BrakeCaption.Card = BrakeCaption.Card(BrakeLampState.UNKNOWN, BrakeCaption.Lines(BrakeCaption.NO_DATA, null)),
+    val brakePedal: Boolean? = null,
     val doors: DoorState? = null,
-    val moving: Boolean = false
+    val moving: Boolean = false,
+    val sourceAgeMs: Long? = null,
+    val sourceTimeMs: Long? = null,
+    val sourceSeq: Long = 0L
 ) {
     companion object {
         /** Для редактора без машины: правдоподобные числа, чтобы оценить вид. На приборку не попадают. */
@@ -287,6 +293,7 @@ data class ClusterData(
             powerKw = -12.0, soc = 64.0, cabinC = 22.0, voltage = 352.0, climateC = 22.0,
             range = RangeSignals.Range(684, 72, 612), fuel = 58.0, engineRpm = 1450.0, rpmProven = true, coolant = 84.0,
             brake = BrakeCaption.of(true, true, null, false, null),
+            brakePedal = true,
             doors = DOOR_PREVIEW
         )
     }
@@ -307,7 +314,12 @@ data class ClusterCardContent(
     val glyph: ClusterGlyph.State = ClusterGlyph.NO_DATA,
     val brake: BrakeLampState = BrakeLampState.UNKNOWN,
     val doors: DoorState? = null,
-    val moving: Boolean = false
+    val moving: Boolean = false,
+    val sourceAgeMs: Long? = null,
+    val tach: TachometerSnapshot? = null,
+    val engine: TachometerSnapshot? = null,
+    val smooth: WidgetSmoothing.Input? = null,
+    val energyRegen: Boolean = false
 ) {
     val description: String
         get() = "${ClusterCardText.title(kind)}: ${values.first()}" + (sub?.let { ", $it" } ?: "") + (feature.firstOrNull()?.let { "; $it" } ?: "")
@@ -337,6 +349,17 @@ data class ClusterCardContent(
                 Kind.RPM -> if (!d.fresh) card(none) else card(
                     EngineRpmCard.text(d.engineRpm, d.rpmProven),
                     muted = EngineRpmCard.state(d.engineRpm, d.rpmProven) != EngineRpmCard.State.ON
+                ).copy(
+                    engine = TachometerSnapshot(
+                        fresh = d.fresh,
+                        rpm = d.engineRpm,
+                        rpmProven = d.rpmProven,
+                        coolant = d.coolant,
+                        brake = d.brakePedal,
+                        ageMs = d.sourceAgeMs,
+                        live = d.sourceAgeMs != null,
+                        sourceTimeMs = d.sourceTimeMs
+                    )
                 )
                 Kind.COOLANT -> card(
                     if (d.fresh) EngineSignals.formatCoolant(d.coolant).let { if (it == "-") none else it.replace('-', '−') } else none
@@ -347,6 +370,26 @@ data class ClusterCardContent(
                     muted = d.brake.state == BrakeLampState.IDLE || d.brake.state == BrakeLampState.UNKNOWN,
                     brake = d.brake.state
                 )
+                Kind.TACHO -> {
+                    val tach = TachometerSnapshot(
+                        fresh = d.fresh,
+                        rpm = d.engineRpm,
+                        rpmProven = d.rpmProven,
+                        coolant = d.coolant,
+                        brake = d.brakePedal,
+                        ageMs = d.sourceAgeMs,
+                        live = d.sourceAgeMs != null,
+                        sourceTimeMs = d.sourceTimeMs
+                    )
+                    val frame = Tachometer.staticFrame(tach)
+                    ClusterCardContent(
+                        kind,
+                        values = listOf(frame.rpmText),
+                        sub = if (d.fresh) Tachometer.engineLabel(frame.engine) else null,
+                        muted = frame.rpm == null,
+                        tach = tach
+                    )
+                }
                 Kind.DOORS -> {
                     val s = d.doors.takeIf { d.fresh }
                     ClusterCardContent(
@@ -355,7 +398,7 @@ data class ClusterCardContent(
                     )
                 }
                 Kind.MEDIA -> card(none)
-            }.copy(glyph = ClusterGlyph.state(kind, d))
+            }.copy(glyph = ClusterGlyph.state(kind, d), smooth = WidgetSmoothing.input(kind, d))
         }
 
         /** Режим — в подписи («Рекуперация»), в значении только число: иначе оно не помещается. */
@@ -373,7 +416,10 @@ data class ClusterCardContent(
             }
             val shown = kw?.let { if (it in -0.5..0.5) 0.0 else kotlin.math.abs(it) }
             val text = shown?.let { ClusterCardText.fmt("%.1f кВт", it) } ?: ClusterCardText.NONE
-            return ClusterCardContent(Kind.ENERGY, labels, listOf(text), muted = kw == null)
+            return ClusterCardContent(
+                Kind.ENERGY, labels, listOf(text), muted = kw == null,
+                energyRegen = engineOff && (d.speed ?: 0) > 0
+            )
         }
 
         private fun doorTexts(s: DoorState?): List<String> {

@@ -16,7 +16,7 @@ class ClusterGlyphTest {
 
     @Test
     fun everyCardHasIcon() {
-        assertEquals(setOf(Kind.DOORS, Kind.MEDIA), Kind.values().filterNot { ClusterGlyph.has(it) }.toSet())
+        assertEquals(setOf(Kind.DOORS, Kind.MEDIA, Kind.TACHO), Kind.values().filterNot { ClusterGlyph.has(it) }.toSet())
         for (k in Kind.values().filter { ClusterGlyph.has(it) && it != Kind.COOLANT }) {
             assertTrue("$k", ClusterGlyph.state(k, sample).known)
         }

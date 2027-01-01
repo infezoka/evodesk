@@ -49,7 +49,14 @@ object VehicleGateway {
     private const val NICE = "evodeck.veh"
     private const val STALL_MS = 5_000L
     private const val FIRST_LINE_MS = 12_000L
-    private const val SNAPSHOT_MS = 1_000L
+    private const val FRAME_MS = 250L
+
+    /**
+     * `pkill` только для legacy-потока EvoDeck: период в шаблоне отличает его от
+     * такого же `watchhz` отдельного FogBrake (там 200 мс).
+     */
+    internal fun watchhzReapCommand(): String =
+        "pkill -f '[a]pp_process /system/bin EvoCar watchhz 86400 $FRAME_MS ' 2>/dev/null"
 
     /**
      * ID, наличие которых в `raw` для `ClusterOverlayService.signal()` означает
@@ -397,10 +404,12 @@ object VehicleGateway {
 
     /** Прошлая сессия шла с окном SELinux и успела получить данные. */
     @Volatile private var windowSessionGotData = false
-    @Volatile private var lastSnapshotAt = 0L
-    @Volatile private var lastSnapshotBrake: Boolean? = null
+    @Volatile private var publishing = false
+    @Volatile private var lastUiTouchAt = 0L
+    @Volatile private var legacySnapshotCleaned = false
+    @Volatile private var uiMarkerOwned = false
+    private val uiWantedBus by lazy { RamTextBus("evodeck.ui-wanted") }
     /** Пишем в журнал только переход «пишется ↔ не пишется», а не каждый кадр. */
-    private var snapshotFailed = false
     /**
      * Закрыватель сессии EvoCar с токеном: [stopInternal] закрывает только актуальную
      * сессию, а `finally` старой сессии снимает регистрацию через compare-and-set и
@@ -416,7 +425,6 @@ object VehicleGateway {
     private val sessionSeq = AtomicLong(0L)
     private val activeSession = AtomicReference<SessionCloser?>(null)
     private val stderrTail = StringBuilder()
-    private val snapshotLock = Any()
 
     /**
      * Поток данных может захотеть и UI-процесс (дашборд), и `:cluster` (слой приборки).
@@ -443,6 +451,8 @@ object VehicleGateway {
     }
 
     private fun releaseFeed() {
+        publishing = false
+        VehicleBus.stopServer()
         feedLock?.release()
     }
 
@@ -466,10 +476,9 @@ object VehicleGateway {
     private var powerJob: Job? = null
     private var feedRetryJob: Job? = null
     /**
-     * Маркер `vehicle.ui-wanted` писал этот процесс. Удаляет маркер только писатель:
-     * `:cluster` (start без persistent) чужой маркер UI-процесса не трогает.
+     * Признак «UI-процесс держит поток» в RAM-канале; удаляет только писатель:
+     * `:cluster` (start без persistent) чужой признак UI-процесса не трогает.
      */
-    @Volatile private var uiMarkerOwned = false
     /** Занятый поток: обычная передача строки о занятости не даёт, затянувшаяся — одну. */
     private val feedWait = FeedWait()
     /** Последний держатель ушёл, поток доживает [FeedHandover.LINGER_MS]. */
@@ -478,27 +487,34 @@ object VehicleGateway {
     /** Держит ли [owner] поток в этом процессе. */
     fun holds(owner: String): Boolean = owner in owners.names
 
-    private fun uiWantedFile(app: Context) = java.io.File(app.filesDir, "vehicle.ui-wanted")
-
+    @Synchronized
     private fun writeUiWanted(app: Context) {
         uiMarkerOwned = true
-        runCatching { uiWantedFile(app).writeText(System.currentTimeMillis().toString()) }
+        lastUiTouchAt = SystemClock.elapsedRealtime()
+        uiWantedBus.publish(System.currentTimeMillis().toString())
     }
 
-    /**
-     * Продлевает маркер, пока UI-процесс сам ведёт поток (раз в снимок, ~1 Гц): `:cluster`
-     * считает маркер живым 10 с и иначе пытался бы забрать поток при каждом остывании
-     * vehicle.json. Умерший UI-процесс маркер не продлевает — `:cluster` заберёт поток.
-     */
+    @Synchronized
     private fun touchUiWanted(app: Context) {
         if (!wanted || !uiMarkerOwned) return
-        runCatching { uiWantedFile(app).setLastModified(System.currentTimeMillis()) }
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastUiTouchAt < 5_000L) return
+        lastUiTouchAt = now
+        uiWantedBus.publish(System.currentTimeMillis().toString())
     }
 
+    @Synchronized
     private fun deleteUiWanted(app: Context) {
         if (!uiMarkerOwned) return
         uiMarkerOwned = false
-        runCatching { uiWantedFile(app).delete() }
+        uiWantedBus.publish(null)
+        uiWantedBus.stopServer()
+    }
+
+    /** Живой ли UI-процесс держит поток (RAM-канал, файла нет). */
+    fun isUiWantedFresh(now: Long = System.currentTimeMillis()): Boolean {
+        val at = uiWantedBus.latestText(0L)?.toLongOrNull() ?: return false
+        return now - at in 0..10_000L
     }
 
     /** UI-процесс ждёт feed-lock: повторим попытку, пока :cluster не отдаст поток. */
@@ -510,6 +526,7 @@ object VehicleGateway {
             // подписчик [watchPower] может не увидеть, и повторять стало бы некому.
             while (isActive && job?.isActive != true) {
                 delay(FeedHandover.retryMs(attempt++))
+                if (wanted) touchUiWanted(app)
                 // Без нового держателя: повтор поднимает поток для уже записанных.
                 if (wanted && PowerGate.awake.value) resume(app)
             }
@@ -548,6 +565,13 @@ object VehicleGateway {
     fun start(ctx: Context, persistent: Boolean = true, owner: String = DEFAULT_OWNER) {
         val app = ctx.applicationContext
         appCtx = app
+        if (!legacySnapshotCleaned) {
+            legacySnapshotCleaned = true
+            runCatching {
+                app.deleteFile("vehicle.json"); app.deleteFile("vehicle.json.tmp")
+                app.deleteFile("vehicle.ui-wanted")
+            }
+        }
         if (persistent) {
             owners = owners.add(owner)
             // Вернулись раньше срока: поток не прерывался.
@@ -584,6 +608,8 @@ object VehicleGateway {
         // AVAS и агенты: хранители тумблеров (в :cluster — no-op). docs/FEATURE-PERSISTENCE.md.
         runCatching { com.evolute.evodeck.core.keep.FeatureKeeper.start(app) }
         TripLogger.start(app)
+        publishing = true
+        VehicleBus.enableServer()
         val started = CoroutineScope(Dispatchers.IO).launch { run(app) }
         job = started
         // Не в самом обработчике: он обязан быть коротким, а здесь файлы и ADB.
@@ -634,7 +660,7 @@ object VehicleGateway {
         val cur = _state.value
         if (cur.ts > 0L) {
             _state.value = withSignals(cur, signalMap, doorMap)
-            writeSnapshot(_state.value)
+            publishState(_state.value)
         }
         // Держателя не добавляем: restart зовёт экран, который уже держит поток.
         if (job?.isActive != true) resume(app)
@@ -672,7 +698,6 @@ object VehicleGateway {
     }
 
     private fun stopNow() {
-        appCtx?.let { deleteUiWanted(it) }
         stopInternal()
     }
 
@@ -684,7 +709,6 @@ object VehicleGateway {
     private fun pauseForSleep(app: Context, ended: Boolean = false) {
         val was = ended || job?.isActive == true
         // Сам решает по uiMarkerOwned: отметку мог оставить и экран, который уже ушёл (отсчёт LINGER_MS).
-        deleteUiWanted(app)
         // Мост ПТФ и тикер стоп-сигналов усыпляет stopInternal (общий путь со stop()).
         stopInternal()
         if (!was) return
@@ -697,9 +721,7 @@ object VehicleGateway {
                 adb.connect()
                 // ГУ успело проснуться: новый поток сам снял прежний EvoCar, а эта команда убила бы уже его.
                 if (!isRunning) adb.shell(
-                    "pkill -f '[E]voCar stream' 2>/dev/null; " +
-                        "pkill -f '[a]pp_process /system/bin EvoCar watchhz 86400 200 0x214028c2 0x21600101 0x21600102' " +
-                        "2>/dev/null"
+                    "pkill -f '[E]voCar stream' 2>/dev/null; " + watchhzReapCommand()
                 )
             }
             runCatching { adb.close() }
@@ -709,6 +731,7 @@ object VehicleGateway {
     @Synchronized
     private fun stopInternal() {
         // Сначала снимаем ссылку: завершение по отмене не должно выглядеть как «остановился сам».
+        publishing = false
         val was = job
         job = null
         was?.cancel()
@@ -725,6 +748,7 @@ object VehicleGateway {
         runCatching { FogBrakeRuntime.sleep() }
         runCatching { BrakeLightRuntime.sleep() }
         TripLogger.stop()
+        appCtx?.let { deleteUiWanted(it) }
         // Без потока ловить нечего: закрываем сеанс с итогом, чтобы лог не обрывался.
         if (capture != null) stopRpmCapture("поток остановлен (стоп/сон)")
         releaseFeed()
@@ -864,12 +888,7 @@ object VehicleGateway {
             // Процесс этого стрима: stream/watchhz. Точечно, не трогая serve у FogBrake.
             runCatching { adb.shell("pkill -f '[E]voCar stream' 2>/dev/null") }
             ensureActive()
-            runCatching {
-                adb.shell(
-                    "pkill -f '[a]pp_process /system/bin EvoCar watchhz 86400 200 0x214028c2 0x21600101 0x21600102' " +
-                        "2>/dev/null"
-                )
-            }
+            runCatching { adb.shell(watchhzReapCommand()) }
             ensureActive()
             runCatching { adb.shell("rm -f $FILE") }
             ensureActive()
@@ -1288,10 +1307,13 @@ object VehicleGateway {
         return RpmCapture.diffDumps(b, a).take(limit)
     }
 
+    /** Команда legacy-watchhz как её реально собирает поток (для проверки шаблона pkill). */
+    internal fun legacyWatchhzCommand(ids: String = ""): String = buildCommand(Mode.LEGACY, ids, inWindow = false)
+
     private fun buildCommand(mode: Mode, ids: String, inWindow: Boolean): String {
         val args = when (mode) {
-            Mode.STREAM -> "stream 200 $ids"
-            Mode.LEGACY -> "watchhz 86400 200 $ids"
+            Mode.STREAM -> "stream $FRAME_MS $ids"
+            Mode.LEGACY -> "watchhz 86400 $FRAME_MS $ids"
         }
         return EvoCarLaunch.command(args, inWindow)
     }
@@ -1317,6 +1339,7 @@ object VehicleGateway {
         val s = published(full, ids, rpmProven)
         _state.value = s
         lastSampleAt = at
+        publishState(s)
         rpmLog.feed(full.engineRpm, rpmProven)?.let { Journal.line("vehicle: $it") }
         presence.feed(watchIds(probeIds), full.raw)?.let { note ->
             Journal.line("vehicle: $note")
@@ -1324,7 +1347,6 @@ object VehicleGateway {
         }
         capture?.let { c -> runCatching { captureFeed(c, full) } }
         runCatching { BrakeLightRuntime.onVehicle(s.ts, s.speedKmh, s.battKw, s.brake) }
-        maybeSnapshot(s)
         TripLogger.record(s)
         runCatching { AdasMonitor.onVehicle(s) }
     }
@@ -1333,16 +1355,11 @@ object VehicleGateway {
     internal fun published(full: State, ids: CarIds, proven: Boolean): State =
         if (proven || ENGINE_RPM_ID !in ids.moved) full else full.copy(raw = full.raw - ENGINE_RPM_ID)
 
-    /** vehicle.json не чаще 1 Гц, но педаль — сразу: приборка не должна отставать. */
-    private fun maybeSnapshot(s: State, force: Boolean = false) {
-        val now = SystemClock.elapsedRealtime()
-        val brakeChanged = s.brakePedal != lastSnapshotBrake
-        if (force || brakeChanged || now - lastSnapshotAt >= SNAPSHOT_MS) {
-            lastSnapshotAt = now
-            lastSnapshotBrake = s.brakePedal
-            writeSnapshot(s)
-            appCtx?.let { touchUiWanted(it) }
-        }
+    /** Публикация кадра в RAM-шину приборки; на флэш ничего не пишется. */
+    private fun publishState(s: State) {
+        if (!publishing) return
+        val json = runCatching { snapshotJson(s, rpmProven).toString() }.getOrNull() ?: return
+        VehicleBus.publish(json, s.receivedAtMs ?: SystemClock.elapsedRealtime())
     }
 
     /** Подставляет rpm/coolant/запас/двери из сырых значений по выбранным ID. Чистая функция. */
@@ -1421,44 +1438,7 @@ object VehicleGateway {
         ), map, doors)
     }
 
-    /**
-     * Снимок для слоя приборки: только ключи, которые читает
-     * `ClusterOverlayService` (см. `updateFromVehicle`/`render` и [com.evolute.evodeck.ui.cluster.BrakeFrame]).
-     * Один писатель: процесс с feed-lock, вызовы сериализованы `@Synchronized`.
-     */
-    @Synchronized
-    private fun writeSnapshot(s: State) {
-        val ctx = appCtx ?: return
-        val f = java.io.File(ctx.filesDir, "vehicle.json")
-        val tmp = java.io.File(f.path + ".tmp")
-        runCatching {
-            val bytes = snapshotJson(s).toString().toByteArray(Charsets.UTF_8)
-            // Без `fd.sync()`: кластеру нужен свежий кадр, а не гарантия записи на flash
-            // после внезапного сброса — следующий снимок придёт через секунду.
-            java.io.FileOutputStream(tmp).use { out ->
-                out.write(bytes)
-                out.flush()
-            }
-            // rename(2) в том же каталоге атомарен: читатель видит старый или новый файл.
-            if (!tmp.renameTo(f)) {
-                // Крайний случай (чужая ФС/права): копируем, но без fsync.
-                tmp.copyTo(f, overwrite = true)
-                tmp.delete()
-            }
-        }.onFailure { t ->
-            if (!snapshotFailed) {
-                snapshotFailed = true
-                Journal.line("vehicle: vehicle.json не пишется: ${t.message}")
-            }
-        }.onSuccess {
-            if (snapshotFailed) {
-                snapshotFailed = false
-                Journal.line("vehicle: vehicle.json снова пишется")
-            }
-        }
-    }
-
-    private fun snapshotJson(s: State): org.json.JSONObject = org.json.JSONObject().apply {
+    internal fun snapshotJson(s: State, proven: Boolean = rpmProven): org.json.JSONObject = org.json.JSONObject().apply {
         put("speed", s.speedKmh ?: -1)
         put("power", s.battKw ?: 0.0)
         put("soc", s.soc ?: -1.0)
@@ -1474,7 +1454,7 @@ object VehicleGateway {
         val battKw = s.battKw
         s.raw[ENGINE_RPM_ID]?.let { put("engineRpm", it) }
         // false — ID ни разу не показал работу ДВС: «выкл» не доказан, карточка пишет «0?».
-        put("engineRpmProven", rpmProven)
+        put("engineRpmProven", proven)
         battKw?.let { put("batt", it) }
         // Стопы при рекуперации: кластер читает только подписи и показывает их отдельно от педали. Голое состояние
         // (`autoStop`/`fogBrake`/`fogBrakeReason`/`fogBrakeLog`) не читает никто.

@@ -26,6 +26,11 @@ class ClusterCardPainter(private val skin: ClusterSkin = ClusterSkin.DEFAULT) {
     private val brakePalette = BrakePalette.of(skin)
     private val doorPalette = DoorPalette.of(skin)
     private val door by lazy { DoorStatusPainter(doorPalette, FG) }
+    private val tach = TachometerPainter(skin)
+
+    fun drawTach(c: Canvas, w: Float, h: Float, frame: TachometerFrame) {
+        tach.draw(c, w, h, frame)
+    }
     private var glass: Shader? = null
     private var edge: Shader? = null
     private var shaderW = 0f
@@ -35,6 +40,10 @@ class ClusterCardPainter(private val skin: ClusterSkin = ClusterSkin.DEFAULT) {
     /** [pulse] — яркость открытых дверей, 1 — без пульсации. */
     fun draw(c: Canvas, w: Float, h: Float, d: ClusterCardContent, pulse: Float = 1f) {
         if (w <= 0f || h <= 0f) return
+        if (d.kind == Kind.TACHO) {
+            tach.draw(c, w, h, d.tach?.let(Tachometer::staticFrame) ?: TachometerFrame())
+            return
+        }
         val l = ClusterCardStyle.layout(d, w, h)
         val accent = skin.kindColor(d.kind)
         // Цвет события: педаль, рекуперация, открытая дверь.
@@ -223,21 +232,66 @@ class ClusterCardPainter(private val skin: ClusterSkin = ClusterSkin.DEFAULT) {
  */
 class ClusterCardView(
     context: Context,
-    kind: Kind,
+    private val kind: Kind,
     private val animated: Boolean,
     skin: ClusterSkin
 ) : FrameLayout(context) {
 
     private val painter = ClusterCardPainter(skin)
     private val glyph: ClusterGlyphView? = if (ClusterGlyph.has(kind)) ClusterGlyphView(context, kind, animated, skin) else null
+    private val tachFilter: TachometerFilter? = if (kind == Kind.TACHO || kind == Kind.RPM) TachometerFilter() else null
+    private val smoother: WidgetSmoother? = WidgetSmoothing.create(kind)
+    private var lastSmoothDisplay: ClusterCardContent? = null
+    private var lastTachFrame: TachometerFrame? = null
     private var attached = false
     private var visibleNow = false
     private var pulsing = false
+    private var tachTicking = false
     private val tick = Runnable { onTick() }
+    private val tachTick: Runnable = Runnable { onTachTick() }
 
     var content: ClusterCardContent = ClusterCardContent(kind)
         set(value) {
-            if (field == value) return
+            val sm = smoother
+            if (sm != null) {
+                val now = SystemClock.uptimeMillis()
+                sm.update(value.smooth, now)
+                val display = WidgetSmoothing.apply(kind, value, sm.value(now))
+                val changed = lastSmoothDisplay != display
+                field = value
+                lastSmoothDisplay = display
+                glyph?.state = display.glyph
+                contentDescription = value.description
+                if (changed) {
+                    placeGlyph(width, height)
+                    invalidate()
+                }
+                return
+            }
+            val filter = tachFilter
+            if (filter != null) {
+                val snap = if (kind == Kind.RPM) value.engine ?: TachometerSnapshot() else value.tach ?: TachometerSnapshot()
+                val now = SystemClock.uptimeMillis()
+                filter.update(snap, now)
+                val nextFrame = filter.step(now, resumeCap = animated)
+                val prevFrame = lastTachFrame
+                val visualChanged = prevFrame == null || !Tachometer.sameFrame(nextFrame, prevFrame)
+                if (field == value) {
+                    if (visualChanged) {
+                        lastTachFrame = nextFrame
+                        removeCallbacks(tachTick)
+                        tachTicking = false
+                        updateLoop()
+                        invalidate()
+                    }
+                    return
+                }
+                lastTachFrame = nextFrame
+                removeCallbacks(tachTick)
+                tachTicking = false
+            } else if (field == value) {
+                return
+            }
             field = value
             glyph?.state = value.glyph
             // Вторая строка появляется с данными и сдвигает значок.
@@ -270,6 +324,29 @@ class ClusterCardView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        val sm = smoother
+        if (sm != null) {
+            val display = lastSmoothDisplay ?: WidgetSmoothing.apply(
+                kind, content, sm.value(SystemClock.uptimeMillis())
+            ).also { lastSmoothDisplay = it }
+            glyph?.let { if (it.state != display.glyph) it.state = display.glyph }
+            painter.draw(canvas, width.toFloat(), height.toFloat(), display, 1f)
+            return
+        }
+        val filter = tachFilter
+        if (filter != null) {
+            val frame = lastTachFrame ?: filter.step(
+                SystemClock.uptimeMillis(), resumeCap = animated
+            ).also { lastTachFrame = it }
+            if (kind == Kind.TACHO) {
+                painter.drawTach(canvas, width.toFloat(), height.toFloat(), frame)
+            } else {
+                val display = Tachometer.rpmContent(content, frame, content.engine)
+                glyph?.let { if (it.state != display.glyph) it.state = display.glyph }
+                painter.draw(canvas, width.toFloat(), height.toFloat(), display, 1f)
+            }
+            return
+        }
         painter.draw(
             canvas, width.toFloat(), height.toFloat(), content,
             if (pulsing) DoorStatus.pulse(SystemClock.uptimeMillis()) else 1f
@@ -296,11 +373,18 @@ class ClusterCardView(
 
     private fun updateLoop() {
         val want = attached && visibleNow && content.kind == Kind.DOORS && DoorStatus.pulses(content.doors, animated)
-        if (want == pulsing) return
-        pulsing = want
-        if (want) postOnAnimation(tick) else {
-            removeCallbacks(tick)
-            invalidate()
+        if (want != pulsing) {
+            pulsing = want
+            if (want) postOnAnimation(tick) else {
+                removeCallbacks(tick)
+                invalidate()
+            }
+        }
+        val wantTach = tachFilter != null && attached && visibleNow
+        if (wantTach != tachTicking) {
+            tachTicking = wantTach
+            if (wantTach) postOnAnimationDelayed(tachTick, TACH_FRAME_MS)
+            else removeCallbacks(tachTick)
         }
     }
 
@@ -308,5 +392,31 @@ class ClusterCardView(
         if (!pulsing) return
         invalidate()
         postOnAnimationDelayed(tick, DoorStatus.FRAME_MS)
+    }
+
+    private fun onTachTick() {
+        if (!tachTicking) return
+        val filter = tachFilter ?: return
+        val now = SystemClock.uptimeMillis()
+        val frame = filter.step(now, resumeCap = animated)
+        val prev = lastTachFrame
+        if (prev == null || !Tachometer.sameFrame(frame, prev)) {
+            lastTachFrame = frame
+            invalidate()
+        }
+        if (animated && !filter.isSettled()) {
+            postOnAnimationDelayed(tachTick, TACH_FRAME_MS)
+            return
+        }
+        val deadline = filter.nextDeadline(now)
+        if (deadline != null) {
+            postOnAnimationDelayed(tachTick, (deadline - now).coerceAtLeast(TACH_FRAME_MS))
+            return
+        }
+        tachTicking = false
+    }
+
+    private companion object {
+        const val TACH_FRAME_MS = 33L
     }
 }

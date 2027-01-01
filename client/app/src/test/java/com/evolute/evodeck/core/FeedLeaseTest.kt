@@ -127,11 +127,11 @@ class FeedLeaseTest {
         assertEquals("поток ещё не получен", Release.STOP, FeedHandover.onRelease(one, none, false, true, false))
     }
 
-    /** `:cluster` верит отметке `vehicle.ui-wanted` 10 с: срок ожидания обязан быть короче. */
+    /** `:cluster` верит признаку ui-wanted из RAM-канала 10 с: срок ожидания обязан быть короче. */
     @Test
     fun lingerIsShorterThanMarkerLife() {
         assertTrue(FeedHandover.LINGER_MS < 10_000L)
-        assertTrue(src("ui/cluster/ClusterOverlayService.kt").contains("it.lastModified() < 10_000L"))
+        assertTrue(src("core/VehicleGateway.kt").contains("now - at in 0..10_000L"))
     }
 
     @Test

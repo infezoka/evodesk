@@ -37,7 +37,6 @@ class VoiceBridgeService : Service() {
     override fun onCreate() {
         super.onCreate()
         PowerGate.init(this)
-        runCatching { VehicleGateway.start(this) }
         startForeground(NOTIF_ID, notification())
     }
 
@@ -47,6 +46,7 @@ class VoiceBridgeService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        runCatching { VehicleGateway.start(this, owner = FEED_OWNER) }
         startLoop()
         return START_STICKY
     }
@@ -97,6 +97,7 @@ class VoiceBridgeService : Service() {
     override fun onDestroy() {
         running = false
         scope.cancel()
+        runCatching { VehicleGateway.stop(FEED_OWNER) }
         super.onDestroy()
     }
 
@@ -136,6 +137,7 @@ class VoiceBridgeService : Service() {
     companion object {
         private const val CHANNEL = "voice_bridge"
         private const val NOTIF_ID = 4202
+        private const val FEED_OWNER = "voice-bridge"
 
         fun start(ctx: Context) {
             val s = VoiceConfig.load(ctx)

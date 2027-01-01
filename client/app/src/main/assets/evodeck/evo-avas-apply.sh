@@ -48,7 +48,7 @@ case "$SRC" in
 esac
 
 # Срок: зависший HAL/binder не должен держать ADB-сессию. Ждём со строкой в вывод: сессия рвётся после 8 с тишины.
-RES=$RUN/avas-out.$$
+RES=$PIDS/avas-out.$$
 CLASSPATH=$DEX timeout -s KILL 20 app_process /system/bin EvoAvas $CALL </dev/null >"$RES" 2>&1 &
 AP=$!
 _n=0
@@ -84,12 +84,14 @@ case "$CMD" in
         evo_log "on (AVAS off) src=$SRC $OUT"
         ;;
 esac
-# Уже заглушили — теперь можно не спеша записать, кто звал HAL.
-case "$SRC" in
-    vendor*|status*)
-        timeout -s KILL 4 logcat -d -v time -b main -b system -t 4000 2>/dev/null | grep -iE 'avas' |
-            grep -viE 'javas|EvoAvas|avas-trace|evo-avas' | cut -c1-200 | tail -n 15 | sed 's/^/  | /' >> "$LOG" 2>/dev/null
-        ;;
-esac
+# Уже заглушили — теперь можно не спеша записать, кто звал HAL (только при включённом логе).
+if evo_log_enabled; then
+    case "$SRC" in
+        vendor*|status*)
+            timeout -s KILL 4 logcat -d -v time -b main -b system -t 4000 2>/dev/null | grep -iE 'avas' |
+                grep -viE 'javas|EvoAvas|avas-trace|evo-avas' | cut -c1-200 | tail -n 15 | sed 's/^/  | /' >> "$LOG" 2>/dev/null
+            ;;
+    esac
+fi
 echo "APPLY_OK $TAG $CMD"
 exit 0

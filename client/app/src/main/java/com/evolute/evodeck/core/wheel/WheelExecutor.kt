@@ -5,7 +5,11 @@ import com.evolute.evodeck.core.climate.ClimateResult
 import com.evolute.evodeck.core.climate.ClimateRuntime
 import com.evolute.evodeck.core.climate.ClimateSetpoint
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Выполнение назначения кнопки руля. Все быстрые действия — синхронно,
@@ -32,6 +36,7 @@ class WheelExecutor(
 
     private val ctx: Context = context.applicationContext
     private val reactions by lazy { WheelMusicReaction(ctx, scope, log) }
+    private val carModeLock = Mutex()
 
     /** [seraSilent] — для 231: Sera на нажатие не отвечает (см. [WheelVoice.route]). */
     fun perform(binding: WheelBinding, keyCode: Int, seraSilent: Boolean): Outcome {
@@ -59,20 +64,12 @@ class WheelExecutor(
             WheelAction.MUSIC_YANDEX -> launchApp(com.evolute.evodeck.core.MediaStarter.musicPackage(ctx))
             WheelAction.MUSIC_LIKE -> reactions.perform(MusicReaction.LIKE)
             WheelAction.MUSIC_DISLIKE -> reactions.perform(MusicReaction.DISLIKE)
-            WheelAction.CAR_DRIVE_MODE -> {
-                scope.launch {
-                    val r = com.evolute.evodeck.core.CarModeBridge.send(ctx, "drive cycle")
-                    log("режим езды: ${r.ifBlank { "нет ответа" }}")
-                }
-                Outcome(true, "режим езды: переключаю")
-            }
-            WheelAction.CAR_POWER_MODE -> {
-                scope.launch {
-                    val r = com.evolute.evodeck.core.CarModeBridge.send(ctx, "power toggle")
-                    log("приоритет топлива: ${r.ifBlank { "нет ответа" }}")
-                }
-                Outcome(true, "электро ↔ приоритет топлива")
-            }
+            WheelAction.CAR_DRIVE_MODE -> carMode(
+                "drive cycle", "режим езды", "режим езды: переключаю"
+            )
+            WheelAction.CAR_POWER_MODE -> carMode(
+                "power toggle", "приоритет топлива", "электро ↔ приоритет топлива"
+            )
 
             WheelAction.VOICE -> {
                 val r = voice(keyCode, seraSilent, binding.arg)
@@ -94,6 +91,21 @@ class WheelExecutor(
 
             else -> climate(action)
         }
+    }
+
+    /**
+     * Команда машине идёт на IO: [com.evolute.evodeck.core.CarModeBridge.send] ждёт привязку
+     * к адаптеру, а её колбэк приходит на главный поток. [carModeLock] выстраивает быстрые
+     * нажатия: «следующий режим» читает текущий, и без очереди два нажатия прочитали бы одно значение.
+     */
+    private fun carMode(cmd: String, label: String, detail: String): Outcome {
+        scope.launch {
+            val r = carModeLock.withLock {
+                withContext(Dispatchers.IO) { com.evolute.evodeck.core.CarModeBridge.send(ctx, cmd) }
+            }
+            log("$label: ${r.ifBlank { "нет ответа" }}")
+        }
+        return Outcome(true, detail)
     }
 
     /**

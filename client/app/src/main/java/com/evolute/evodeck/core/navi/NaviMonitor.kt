@@ -6,11 +6,9 @@ import android.provider.Settings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import com.evolute.evodeck.core.RamTextBus
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 
 /** Сколько живёт поле без подтверждения от AccessibilityService. */
 private const val NAVI_STALE_MS = 10_000L
@@ -23,10 +21,10 @@ private const val NAVI_STALE_MS = 10_000L
  * Без root и без
  * инъекций в чужой процесс, но требует включённого AccessibilityService.
  *
- * Состояние дублируется в `filesDir/navi.json`, чтобы слой приборки
- * (`:cluster`, отдельный процесс) мог рисовать карточку. У каждого поля  * timestamp: событие «обновился только знак ограничения» не продлевает жизнь
- * старой камеры. Читатели обязаны брать [State.fresh], иначе протухшая камера
- * переживёт ребут.
+ * Состояние передаётся в слой приборки (`:cluster`, отдельный процесс) по
+ * RAM-каналу [RamTextBus]; файл `navi.json` не пишется. У каждого поля —
+ * timestamp: событие «обновился только знак ограничения» не продлевает жизнь
+ * старой камеры. Читатели обязаны брать [State.fresh].
  */
 object NaviMonitor {
 
@@ -74,17 +72,14 @@ object NaviMonitor {
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
-    /** Запись файла — только из фонового потока; main-thread здесь не блокируется. */
-    private val io = Executors.newSingleThreadScheduledExecutor { r ->
-        Thread(r, "navi-monitor-io").apply { isDaemon = true }
+    private val bus = RamTextBus("evodeck.navi-live")
+    @Volatile private var legacyCleaned = false
+
+    private fun cleanLegacy(ctx: Context) {
+        if (legacyCleaned) return
+        legacyCleaned = true
+        runCatching { File(ctx.applicationContext.filesDir, FILE).delete() }
     }
-    @Volatile private var lastWriteAt = 0L
-    @Volatile private var lastCameraPresent: Boolean? = null
-    @Volatile private var lastEmpty = false
-    private val pending = AtomicReference<State?>(null)
-    @Volatile private var flushScheduled = false
-    /** Поколение очистки: отменяет уже поставленные в очередь записи. */
-    @Volatile private var generation = 0L
 
     @Volatile private var accessAt = 0L
     @Volatile private var accessValue = false
@@ -127,96 +122,31 @@ object NaviMonitor {
         )
         val clean = next.fresh(now)
         _state.value = if (clean.hasAny) clean else State()
-        writeAsync(ctx, _state.value)
+        cleanLegacy(ctx)
+        bus.publish(if (_state.value.hasAny) encodeState(_state.value) else null)
     }
 
     fun clear(ctx: Context) {
-        generation++
         _state.value = State()
-        lastEmpty = true
-        lastCameraPresent = null
-        pending.set(null)
-        // Удаление идёт в том же однопоточном executor: оно не обгонит уже начатую запись.
-        val app = ctx.applicationContext
-        io.execute { runCatching { File(app.filesDir, FILE).delete() } }
+        bus.publish(null)
+        bus.stopServer()
+        cleanLegacy(ctx)
     }
 
-    /** Атомарная запись, без fsync; не чаще 1 Гц, смена наличия камеры — сразу. */
-    private fun writeAsync(ctx: Context, s: State) {
-        val app = ctx.applicationContext
-        val now = System.currentTimeMillis()
-        if (!s.hasAny) {
-            if (lastEmpty) return
-            lastEmpty = true
-            lastCameraPresent = false
-            lastWriteAt = now
-            pending.set(null)
-            val gen = generation
-            io.execute { runCatching { writeFile(app, s, gen) } }
-            return
-        }
-        lastEmpty = false
-        val cameraPresent = !s.title.isNullOrBlank() || !s.distance.isNullOrBlank()
-        val presenceChanged = lastCameraPresent != cameraPresent
-        lastCameraPresent = cameraPresent
-        if (!presenceChanged && now - lastWriteAt < 1_000L) {
-            // Последнее состояние не теряем: дописываем его после окна троттлинга.
-            pending.set(s)
-            if (!flushScheduled) {
-                flushScheduled = true
-                val wait = (1_000L - (now - lastWriteAt)).coerceAtLeast(1L)
-                io.schedule({
-                    flushScheduled = false
-                    val p = pending.getAndSet(null)
-                    if (p != null) {
-                        lastWriteAt = System.currentTimeMillis()
-                        val gen = generation
-                        runCatching { writeFile(app, p, gen) }
-                    }
-                }, wait, TimeUnit.MILLISECONDS)
-            }
-            return
-        }
-        lastWriteAt = now
-        pending.set(null)
-        val gen = generation
-        io.execute { runCatching { writeFile(app, s, gen) } }
-    }
+    private fun encodeState(s: State): String = JSONObject()
+        .put("title", s.title ?: "")
+        .put("descr", s.descr ?: "")
+        .put("distance", s.distance ?: "")
+        .put("limit", s.limit ?: "")
+        .put("current", s.current ?: "")
+        .put("tsCamera", s.cameraAt)
+        .put("tsLimit", s.limitAt)
+        .put("tsCurrent", s.currentAt)
+        .put("ts", s.updatedAt)
+        .toString()
 
-    private fun writeFile(ctx: Context, s: State, gen: Long) {
-        if (gen != generation) return
-        val f = File(ctx.filesDir, FILE)
-        if (!s.hasAny) {
-            f.delete()
-            return
-        }
-        val o = JSONObject()
-            .put("title", s.title ?: "")
-            .put("descr", s.descr ?: "")
-            .put("distance", s.distance ?: "")
-            .put("limit", s.limit ?: "")
-            .put("current", s.current ?: "")
-            .put("tsCamera", s.cameraAt)
-            .put("tsLimit", s.limitAt)
-            .put("tsCurrent", s.currentAt)
-            .put("ts", s.updatedAt)
-        val tmp = File(f.path + ".tmp")
-        tmp.writeText(o.toString())
-        // Пока писали, могли вызвать clear() — не воскрешаем файл.
-        if (gen != generation) {
-            tmp.delete()
-            return
-        }
-        if (!tmp.renameTo(f)) {
-            f.writeText(o.toString())
-            tmp.delete()
-        }
-    }
-
-    fun read(ctx: Context): State? = runCatching {
-        val f = File(ctx.filesDir, FILE)
-        if (!f.exists()) return null
-        val o = JSONObject(f.readText())
+    private fun decodeState(text: String?): State? = runCatching {
+        val o = JSONObject(text ?: return null)
         val legacy = o.optLong("ts", 0L)
         State(
             title = o.optString("title").ifBlank { null },
@@ -228,6 +158,10 @@ object NaviMonitor {
             limitAt = o.optLong("tsLimit", legacy),
             currentAt = o.optLong("tsCurrent", legacy),
             updatedAt = legacy
-        ).fresh()
+        )
     }.getOrNull()
+
+    /** Снимок из RAM-канала для другого процесса (`:cluster`); файл не читается. */
+    fun read(ctx: Context): State? = decodeState(bus.latestText(0L))?.fresh()
+
 }

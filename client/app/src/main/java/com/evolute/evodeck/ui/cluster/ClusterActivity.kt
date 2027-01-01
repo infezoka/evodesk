@@ -1,6 +1,15 @@
 package com.evolute.evodeck.ui.cluster
 
+import android.content.ComponentName
+import android.content.Intent
+import android.content.ServiceConnection
 import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.os.Process
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
@@ -43,6 +52,62 @@ class ClusterActivity : ComponentActivity() {
     private var startedAt = 0L
     private var began = false
     private var vehicleHeld = false
+    private var sessionOpen = false
+    private var previewArg = false
+    private var contentShown = false
+    private var guard: Messenger? = null
+    private var guardBinder: IBinder? = null
+    private var guardDeath: IBinder.DeathRecipient? = null
+    private var guardBound = false
+    private var guardStarted = false
+    private val handler = Handler(Looper.getMainLooper())
+    private val beat = object : Runnable {
+        override fun run() {
+            val m = guard ?: return
+            runCatching {
+                m.send(Message.obtain(null, ClusterGuardService.MSG_BEAT, Process.myPid(), 0))
+            }.onFailure { finish() }
+            handler.postDelayed(this, 500L)
+        }
+    }
+    private val bindTimeout = Runnable { if (guard == null) finish() }
+    private val guardConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            if (isFinishing || isDestroyed) return
+            if (service == null) { finish(); return }
+            handler.removeCallbacks(bindTimeout)
+            val m = Messenger(service)
+            guard = m
+            guardBinder = service
+            val death = IBinder.DeathRecipient { handler.post { if (guard === m) finish() } }
+            guardDeath = death
+            runCatching { service.linkToDeath(death, 0) }.onFailure { finish(); return }
+            if (!vehicleHeld) {
+                VehicleGateway.start(this@ClusterActivity, owner = VEHICLE_OWNER)
+                vehicleHeld = true
+            }
+            if (!contentShown) {
+                contentShown = true
+                showPreview(previewArg)
+            }
+            handler.removeCallbacks(beat)
+            handler.post(beat)
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            guard = null
+            if (!isFinishing && !isDestroyed) finish()
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            guard = null
+            if (!isFinishing && !isDestroyed) finish()
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            if (!isFinishing && !isDestroyed) finish()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,36 +133,33 @@ class ClusterActivity : ComponentActivity() {
             finish()
             return
         }
-        if (!ClusterSafety.begin(this)) {
+        // Ставим сразу синхронно: до привязки к сторожу restoreFromUi не должен успеть
+        // поднять слой поверх ещё не начатой сессии превью.
+        ClusterOverlayService.sessionOpen = true
+        sessionOpen = true
+        previewArg = preview
+        ClusterSafety.setTarget(this, packageName)
+        // Сессия открывается до запуска сторожа: иначе при зависании до первого
+        // MSG_BEAT сторож не отличит превью от старой незакрытой сессии.
+        if (!ClusterSafety.begin(this)) { finish(); return }
+        began = true
+        guardStarted = true
+        ClusterGuardService.start(this)
+        val bound = runCatching {
+            bindService(Intent(this, ClusterGuardService::class.java), guardConnection, BIND_AUTO_CREATE)
+        }.getOrDefault(false)
+        if (!bound) {
             finish()
             return
         }
-        began = true
+        guardBound = true
+        handler.postDelayed(bindTimeout, 3_000L)
+    }
 
-        // В preview гейтвей мог быть не запущен (главный экран закрыт) — иначе все виджеты «—».
-        // Свой держатель: закрытие превью не гасит поток другим экранам.
-        VehicleGateway.start(this, owner = VEHICLE_OWNER)
-        vehicleHeld = true
-
-        ClusterSafety.setTarget(this, packageName)
-        ClusterSafety.beat(this)
-        ClusterGuardService.start(this)
+    /** Превью показываем только после привязки к сторожу (без файлового heartbeat). */
+    private fun showPreview(preview: Boolean) {
         setContent {
             EvoTheme {
-                LaunchedEffect(Unit) {
-                    if (!preview) {
-                        delay(800)
-                        if (!ClusterSafety.isGuardRunning(this@ClusterActivity)) {
-                            finish()
-                        }
-                    }
-                }
-                LaunchedEffect(Unit) {
-                    while (true) {
-                        ClusterSafety.beat(this@ClusterActivity)
-                        delay(500)
-                    }
-                }
                 LaunchedEffect(Unit) {
                     delay(if (preview) 180_000 else 10 * 60_000)
                     finish()
@@ -112,10 +174,30 @@ class ClusterActivity : ComponentActivity() {
         // видит savedInstanceState и сразу закрывается, сессию не продолжает. Без
         // endClean здесь она осталась бы RUNNING, удары бы прекратились, и сторож
         // засчитал бы падение и убил основной процесс.
+        handler.removeCallbacks(beat)
+        handler.removeCallbacks(bindTimeout)
         if (began) {
             ClusterSafety.endClean(this)
-            ClusterGuardService.stop(this)
             began = false
+        }
+        guard?.let { m ->
+            runCatching { m.send(Message.obtain(null, ClusterGuardService.MSG_BYE)) }
+        }
+        guardDeath?.let { d -> guardBinder?.let { b -> runCatching { b.unlinkToDeath(d, 0) } } }
+        guardDeath = null
+        guardBinder = null
+        guard = null
+        if (guardBound) {
+            runCatching { unbindService(guardConnection) }
+            guardBound = false
+        }
+        if (guardStarted) {
+            ClusterGuardService.stop(this)
+            guardStarted = false
+        }
+        if (sessionOpen) {
+            ClusterOverlayService.sessionOpen = false
+            sessionOpen = false
         }
         if (vehicleHeld) {
             VehicleGateway.stop(VEHICLE_OWNER)

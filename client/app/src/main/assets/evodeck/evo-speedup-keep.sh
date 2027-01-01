@@ -95,9 +95,6 @@ HUNG_S=6
 OP_MAX_S=300
 PROC=/proc
 
-mkdir -p "$LOGS" 2>/dev/null
-chmod 777 "$LOGS" 2>/dev/null
-
 uptime_s() {
     _u=
     { read -r _u _r < /proc/uptime; } 2>/dev/null
@@ -110,6 +107,7 @@ START=$(uptime_s)
 in_budget() { [ "$START" = 0 ] || [ $(( $(uptime_s) - START )) -lt "$BUDGET" ]; }
 
 log() {
+    if [ ! -d "$LOGS" ]; then mkdir -p "$LOGS" 2>/dev/null; chmod 777 "$LOGS" 2>/dev/null; fi
     _sz=$(wc -c < "$LOG" 2>/dev/null)
     case "$_sz" in ''|*[!0-9]*) _sz=0 ;; esac
     [ "$_sz" -gt "$LOG_MAX" ] && mv -f "$LOG" "$LOG.1" 2>/dev/null

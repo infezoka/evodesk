@@ -228,6 +228,19 @@ class DashboardActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("features", MODE_PRIVATE) }
     private lateinit var adbShell: AdbShell
     private val toggleStates = mutableStateMapOf<String, Boolean>()
+    private val coverModes = mutableStateMapOf<String, com.evolute.evodeck.core.CoverBridge.CoverMode>()
+    private val coverPrefsListener =
+        android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == com.evolute.evodeck.core.CoverBridge.PREF_MODE || key == "f_cluster_cover") {
+                runOnUiThread {
+                    coverModes[com.evolute.evodeck.core.CoverBridge.FEATURE_ID] =
+                        com.evolute.evodeck.core.CoverBridge.mode(this)
+                    toggleStates[com.evolute.evodeck.core.CoverBridge.FEATURE_ID] =
+                        com.evolute.evodeck.core.CoverBridge.isEnabled(this)
+                    uiTick++
+                }
+            }
+        }
     private var pendingInstall by mutableStateOf<PendingInstall?>(null)
 
     /** Тумблеры, для которых сейчас работает apply-скрипт. */
@@ -278,6 +291,8 @@ class DashboardActivity : ComponentActivity() {
             toggleStates[it.id] = prefs.getBoolean("f_${it.id}", false)
         }
         toggleStates[SelfLaunch.FEATURE_ID] = SelfLaunch.isEnabled(this)
+        toggleStates[com.evolute.evodeck.core.ScriptLogs.FEATURE_ID] =
+            com.evolute.evodeck.core.ScriptLogs.isEnabled(this)
         toggleStates[com.evolute.evodeck.core.InstallAllowBridge.FEATURE_ID] =
             com.evolute.evodeck.core.InstallAllowBridge.isEnabled(this)
         toggleStates[com.evolute.evodeck.core.InstallAutoGrant.FEATURE_ID] =
@@ -287,6 +302,8 @@ class DashboardActivity : ComponentActivity() {
         // Обложка по умолчанию ВКЛ: без сохранённого значения prefs дали бы false.
         toggleStates[com.evolute.evodeck.core.CoverBridge.FEATURE_ID] =
             com.evolute.evodeck.core.CoverBridge.isEnabled(this)
+        coverModes[com.evolute.evodeck.core.CoverBridge.FEATURE_ID] =
+            com.evolute.evodeck.core.CoverBridge.mode(this)
         setContent { EvoTheme { DashboardScreen() } }
         if (intent.getBooleanExtra(EXTRA_PICK_APK, false)) pickApk()
         if (intent.getBooleanExtra(EXTRA_PICK_APK_ROOT, false)) pickApk()
@@ -302,9 +319,25 @@ class DashboardActivity : ComponentActivity() {
         runCatching { VoiceBridgeService.refresh(applicationContext) }
     }
 
+    override fun onStart() {
+        super.onStart()
+        runCatching { prefs.registerOnSharedPreferenceChangeListener(coverPrefsListener) }
+    }
+
+    override fun onStop() {
+        runCatching { prefs.unregisterOnSharedPreferenceChangeListener(coverPrefsListener) }
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         uiTick++
+        runCatching {
+            coverModes[com.evolute.evodeck.core.CoverBridge.FEATURE_ID] =
+                com.evolute.evodeck.core.CoverBridge.mode(this)
+            toggleStates[com.evolute.evodeck.core.CoverBridge.FEATURE_ID] =
+                com.evolute.evodeck.core.CoverBridge.isEnabled(this)
+        }
         // Вернулись из настроек ГУ, где включили «Отладку по USB» (так советует ошибка обновления).
         thread { runCatching { com.evolute.evodeck.core.AdbPersist.catchUp(applicationContext, "dashboard") } }
     }
@@ -315,6 +348,7 @@ class DashboardActivity : ComponentActivity() {
      * может не прийти — тогда Runnable крутился бы вечно и держал Activity.
      */
     private val dialogTickers = ArrayList<Pair<android.os.Handler, Runnable>>()
+    private val dialogFeedOwners = HashSet<String>()
 
     private fun trackTicker(handler: android.os.Handler, r: Runnable) {
         dialogTickers += handler to r
@@ -325,9 +359,23 @@ class DashboardActivity : ComponentActivity() {
         dialogTickers.removeAll { it.second === r }
     }
 
+    /** Диалог держит поток машины под своим именем до закрытия или уничтожения экрана. */
+    private fun holdDialogFeed(): String {
+        val owner = com.evolute.evodeck.core.FeedOwners.unique("dialog")
+        dialogFeedOwners += owner
+        VehicleGateway.start(this, owner = owner)
+        return owner
+    }
+
+    private fun releaseDialogFeed(owner: String) {
+        if (dialogFeedOwners.remove(owner)) VehicleGateway.stop(owner)
+    }
+
     override fun onDestroy() {
         dialogTickers.forEach { (h, r) -> h.removeCallbacks(r) }
         dialogTickers.clear()
+        dialogFeedOwners.toList().forEach { VehicleGateway.stop(it) }
+        dialogFeedOwners.clear()
         super.onDestroy()
     }
 
@@ -669,6 +717,10 @@ class DashboardActivity : ComponentActivity() {
     private fun featureHint(f: Feature, soon: Boolean): String = when {
         soon -> "Скоро"
         f.id == com.evolute.evodeck.core.VoiceReturn.ACTION_ID -> "Выполняет сразу"
+        f.id == com.evolute.evodeck.core.CoverBridge.FEATURE_ID -> {
+            val m = coverModes[f.id] ?: com.evolute.evodeck.core.CoverBridge.mode(this)
+            "Режим: ${com.evolute.evodeck.core.CoverBridge.label(m)} — нажмите для переключения"
+        }
         f.kind == Kind.ACTION -> "Открывает диалог"
         else -> "Управляется из EvoDeck"
     }
@@ -676,7 +728,12 @@ class DashboardActivity : ComponentActivity() {
     @Composable
     private fun FeatureCard(f: Feature) {
         val soon = f.kind == Kind.SOON
-        val on = toggleStates[f.id] == true
+        val isCover = f.id == com.evolute.evodeck.core.CoverBridge.FEATURE_ID
+        val coverMode = if (isCover) {
+            coverModes[f.id] ?: com.evolute.evodeck.core.CoverBridge.mode(this)
+        } else null
+        val on = if (isCover) coverMode != com.evolute.evodeck.core.CoverBridge.CoverMode.STOCK
+        else toggleStates[f.id] == true
         val working = busy[f.id] == true
         val active = f.kind == Kind.TOGGLE && on
         val shape = RoundedCornerShape(22.dp)
@@ -693,7 +750,9 @@ class DashboardActivity : ComponentActivity() {
                 .border(1.dp, if (active) EvoAccent.copy(alpha = 0.32f) else EvoLine.copy(alpha = 0.9f), shape)
                 .then(
                     when (f.kind) {
-                        Kind.TOGGLE -> Modifier.clickable(enabled = !working) { onToggle(f, !on) }
+                        Kind.TOGGLE -> Modifier.clickable(enabled = !working) {
+                            if (isCover) onCoverCycle() else onToggle(f, !on)
+                        }
                         Kind.ACTION -> Modifier.clickable { onAction(f) }
                         Kind.SOON -> Modifier
                     }
@@ -720,6 +779,14 @@ class DashboardActivity : ComponentActivity() {
                 when (f.kind) {
                     Kind.TOGGLE -> when {
                         working -> Badge("применяю…", EvoAccent)
+                        isCover && coverMode == com.evolute.evodeck.core.CoverBridge.CoverMode.STOCK ->
+                            Badge("выключено", EvoMuted)
+                        isCover -> Badge(
+                            "● " + com.evolute.evodeck.core.CoverBridge.label(
+                                coverMode ?: com.evolute.evodeck.core.CoverBridge.CoverMode.EVODECK
+                            ),
+                            EvoOk
+                        )
                         on -> Badge("● включено", EvoOk)
                         else -> Badge("выключено", EvoMuted)
                     }
@@ -753,7 +820,13 @@ class DashboardActivity : ComponentActivity() {
                 )
                 Spacer(Modifier.width(10.dp))
                 when (f.kind) {
-                    Kind.TOGGLE -> Switch(
+                    Kind.TOGGLE -> if (isCover) {
+                        CoverModePill(
+                            coverMode ?: com.evolute.evodeck.core.CoverBridge.CoverMode.EVODECK,
+                            enabled = !working,
+                            onClick = { onCoverCycle() }
+                        )
+                    } else Switch(
                         checked = on,
                         enabled = !working,
                         onCheckedChange = { onToggle(f, it) },
@@ -775,6 +848,25 @@ class DashboardActivity : ComponentActivity() {
                     Kind.SOON -> Text("в разработке", fontSize = 13.sp, color = EvoMuted)
                 }
             }
+        }
+    }
+
+    @Composable
+    private fun CoverModePill(mode: com.evolute.evodeck.core.CoverBridge.CoverMode, enabled: Boolean, onClick: () -> Unit) {
+        val stock = mode == com.evolute.evodeck.core.CoverBridge.CoverMode.STOCK
+        val bg = if (stock) EvoLine else EvoAccent.copy(alpha = 0.45f)
+        val fg = if (stock) EvoMuted else EvoFg
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(bg)
+                .then(Modifier.clickable(enabled = enabled) { onClick() })
+                .padding(horizontal = 14.dp, vertical = 8.dp)
+        ) {
+            Text(
+                com.evolute.evodeck.core.CoverBridge.label(mode),
+                fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = fg, maxLines = 1
+            )
         }
     }
 
@@ -1050,6 +1142,30 @@ class DashboardActivity : ComponentActivity() {
         }
         lifecycleScope.launch(Dispatchers.IO) {
             MapsController.recover(this@DashboardActivity)
+        }
+    }
+
+    private fun onCoverCycle() {
+        val f = FeatureCatalog.byId(com.evolute.evodeck.core.CoverBridge.FEATURE_ID) ?: return
+        if (busy[f.id] == true) return
+        val cur = com.evolute.evodeck.core.CoverBridge.mode(this)
+        coverModes[f.id] = cur
+        val next = com.evolute.evodeck.core.CoverBridge.nextMode(cur)
+        coverModes[f.id] = next
+        toggleStates[f.id] = next != com.evolute.evodeck.core.CoverBridge.CoverMode.STOCK
+        busy[f.id] = true
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching { com.evolute.evodeck.core.CoverBridge.applyMode(this@DashboardActivity, next) }
+            }
+            busy.remove(f.id)
+            res.onSuccess { toast("${f.title}: ${com.evolute.evodeck.core.CoverBridge.label(next)} — ${it.take(120)}") }
+                .onFailure {
+                    coverModes[f.id] = cur
+                    toggleStates[f.id] = cur != com.evolute.evodeck.core.CoverBridge.CoverMode.STOCK
+                    Journal.err(f.title, it)
+                    toast("${f.title}: ${it.message}")
+                }
         }
     }
 
@@ -2873,6 +2989,20 @@ class DashboardActivity : ComponentActivity() {
         }, ids.orEmpty(), masked)
         val extras = ArrayList<File>()
         extras += sys
+        com.evolute.evodeck.core.VehicleBus.latestJson()?.let { json ->
+            val f = File(dir, "vehicle.json")
+            if (runCatching { f.writeText(json) }.isSuccess) extras += f
+        }
+        runCatching {
+            val live = com.evolute.evodeck.core.TripLogger.stats()
+                ?: com.evolute.evodeck.core.trip.TripStore.readLive(this, 300L)
+            if (live != null && com.evolute.evodeck.core.trip.TripStore.liveFresh(this, live, System.currentTimeMillis())) {
+                val f = File(dir, "live.stats")
+                if (runCatching { f.writeText(com.evolute.evodeck.core.trip.TripStatsCodec.fileText(live)) }.isSuccess) {
+                    extras += f
+                }
+            }
+        }
         // Сбор зовёт наши же скрипты: свежие после обновления раскладываем один раз, а не на каждую команду.
         if (ids != null) runCatching { adbShell.shell(com.evolute.evodeck.core.Deadline.after(8_000L), "true") }
         extras += com.evolute.evodeck.core.DeviceDiag.collect(dir, stamp, ids, masked) { cmd, ms -> diag.ask(cmd, ms) }
@@ -2911,7 +3041,10 @@ class DashboardActivity : ComponentActivity() {
                 startActivity(android.content.Intent.createChooser(i, "Поделиться поездкой"))
             }
             .setNeutralButton("Удалить") { _, _ ->
-                if (com.evolute.evodeck.core.TripLogger.delete(f)) toast("Удалено") else toast("Не удалось удалить")
+                Thread {
+                    val ok = com.evolute.evodeck.core.TripLogger.delete(f)
+                    runOnUiThread { if (ok) toast("Удалено") else toast("Не удалось удалить") }
+                }.start()
             }
             .setNegativeButton("Закрыть", null)
             .show()
@@ -3007,12 +3140,12 @@ class DashboardActivity : ComponentActivity() {
     }
 
     private fun fogBrakeDialog() {
-        VehicleGateway.start(this)
         val store = FogBrakeStore(this)
         if (!store.eulaAccepted) {
             fogBrakeEulaDialog(store) { fogBrakeDialog() }
             return
         }
+        val feedOwner = holdDialogFeed()
         val s = store.get()
         val installed = fogBrakeInstalled()
         val density = resources.displayMetrics.density
@@ -3033,6 +3166,7 @@ class DashboardActivity : ComponentActivity() {
         }
         ll.addView(warning)
 
+        var currentDialog: AlertDialog? = null
         if (installed) {
             val banner = android.widget.TextView(this).apply {
                 text = "Обнаружено отдельное приложение FogBrake. Этот функционал уже встроен в EvoDeck. " +
@@ -3052,7 +3186,10 @@ class DashboardActivity : ComponentActivity() {
                 ) {
                     uninstallFogBrake { ok ->
                         toast(if (ok) "FogBrake удалён" else "Не удалось удалить FogBrake")
-                        if (ok) fogBrakeDialog()
+                        if (ok) {
+                            currentDialog?.dismiss()
+                            fogBrakeDialog()
+                        }
                     }
                 }
             }
@@ -3215,6 +3352,7 @@ class DashboardActivity : ComponentActivity() {
             .setNeutralButton("Тест лампы", null)
             .setNegativeButton("Отмена", null)
             .create()
+        currentDialog = dialog
 
         val defaults = android.widget.Button(this).apply {
             text = "Вернуть по умолчанию"
@@ -3222,6 +3360,7 @@ class DashboardActivity : ComponentActivity() {
         defaults.setOnClickListener {
             val d = FogBrakeSettings()
             store.set(d)
+            FogBrakeRuntime.holdFeed(this, false)
             FogBrakeRuntime.apply(d)
             toast("Настройки сброшены")
             dialog.dismiss()
@@ -3250,6 +3389,7 @@ class DashboardActivity : ComponentActivity() {
                     regenOffKw = (kw * 0.6).coerceAtLeast(0.2)
                 )
                 store.set(ns)
+                FogBrakeRuntime.holdFeed(this@DashboardActivity, ns.master)
                 FogBrakeRuntime.apply(ns)
                 toast(if (ns.master) "Автоматика ПТФ включена" else "Автоматика ПТФ выключена")
                 dialog.dismiss()
@@ -3258,7 +3398,11 @@ class DashboardActivity : ComponentActivity() {
                 FogBrakeRuntime.testPulse { msg -> runOnUiThread { toast(msg) } }
             }
         }
-        dialog.setOnDismissListener { untrackTicker(handler, updater) }
+        dialog.setOnDismissListener {
+            untrackTicker(handler, updater)
+            releaseDialogFeed(feedOwner)
+            if (currentDialog === dialog) currentDialog = null
+        }
         dialog.show()
     }
 
@@ -3282,7 +3426,7 @@ class DashboardActivity : ComponentActivity() {
     }
 
     private fun climateCalDialog() {
-        VehicleGateway.start(this)
+        val feedOwner = holdDialogFeed()
         val density = resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
 
@@ -3368,7 +3512,10 @@ class DashboardActivity : ComponentActivity() {
                 refresh()
             }
         }
-        dialog.setOnDismissListener { untrackTicker(handler, updater) }
+        dialog.setOnDismissListener {
+            untrackTicker(handler, updater)
+            releaseDialogFeed(feedOwner)
+        }
         dialog.show()
     }
 

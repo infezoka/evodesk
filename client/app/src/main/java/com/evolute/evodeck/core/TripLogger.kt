@@ -6,6 +6,7 @@ import com.evolute.evodeck.core.trip.BattPower
 import com.evolute.evodeck.core.trip.PowerUnit
 import com.evolute.evodeck.core.trip.TripAccumulator
 import com.evolute.evodeck.core.trip.TripCsv
+import com.evolute.evodeck.core.trip.TripLiveBus
 import com.evolute.evodeck.core.trip.TripMetrics
 import com.evolute.evodeck.core.trip.TripResume
 import com.evolute.evodeck.core.trip.TripSample
@@ -19,19 +20,18 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.OutputStreamWriter
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * Запись поездки в CSV (1 Гц) + интегралы 5 Гц через [TripAccumulator]. Итог
- * публикуется в `trips/live.stats` (1 Гц) и `trip_*.stats` (10 с/на stop) — UI
- * читает их, даже если запись идёт в другом процессе (`:cluster`).
+ * Запись поездки в CSV (1 Гц) + интегралы через [TripAccumulator]. Текущая
+ * статистика публикуется в RAM-канал [TripLiveBus] (без записи на флэш), итог —
+ * в `trip_*.stats` при сбросе буфера CSV (~64 КБ) и на stop/rotate.
  *
  * Один писатель: [start] вызывается только после `VehicleGateway.acquireFeed()`,
  * поэтому UI-процесс без feed-лока не открывает второй файл. «Новая поездка» из
@@ -42,21 +42,21 @@ import java.util.Locale
 object TripLogger {
 
     private const val UPLOAD_EVERY_MS = 120_000L
-    private const val FLUSH_MS = 10_000L
-    private const val LIVE_MS = 1_000L
-    private const val SIDECAR_MS = 10_000L
+    private const val CSV_FLUSH_BYTES = 64 * 1024
     private const val KEEP_FILES = 100
+    internal const val CSV_FLUSH_THRESHOLD = CSV_FLUSH_BYTES
+    internal fun shouldFlushCsv(pendingBytes: Int): Boolean = pendingBytes >= CSV_FLUSH_THRESHOLD
 
     private val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US)
     private val nameFmt = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
 
     private var file: File? = null
-    private var writer: BufferedWriter? = null
+    private var out: OutputStream? = null
+    private val pending = StringBuilder()
     private var acc: TripAccumulator? = null
-    private var lastFlushAt = 0L
-    private var lastLiveAt = 0L
-    private var lastSideAt = 0L
+    private var pendingBytes = 0
     private var job: Job? = null
+    private var startJob: Job? = null
     /** Отправка после остановки: ждёт, пока поездку уже нельзя продолжить. */
     private var tail: Job? = null
     private var appCtx: Context? = null
@@ -87,14 +87,18 @@ object TripLogger {
         appCtx = app
         starting = true
         val gen = ++startGen
-        CoroutineScope(Dispatchers.IO).launch {
+        startJob = CoroutineScope(Dispatchers.IO).launch {
+            if (gen != startGen || !starting) return@launch
             val dir = TripStore.dir(app)
             // prune ДО открытия нового файла: иначе он удалит только что созданный заголовок (<512 Б).
-            val lost = TripStore.pruneDir(dir, KEEP_FILES)
+            val lost = TripStore.pruneDir(dir, KEEP_FILES) { gen != startGen || !starting }
             if (lost.isNotEmpty() && TripUploader.settings(app).enabled) {
                 Journal.line("trip log: место кончилось, удалены неотправленные: ${lost.joinToString().take(200)}")
             }
+            if (gen != startGen || !starting) return@launch
             val cont = if (resume) TripResume.find(dir, System.currentTimeMillis()) else null
+            if (gen != startGen || !starting) return@launch
+            runCatching { TripStore.liveFile(app).delete() }
             synchronized(this@TripLogger) {
                 if (gen != startGen || !starting) return@launch // stop() успел раньше
                 starting = false
@@ -109,7 +113,7 @@ object TripLogger {
         if (cont != null) {
             val w = runCatching { openAppend(cont.csv) }.getOrNull()
             if (w != null) {
-                writer = w
+                out = w
                 file = cont.csv
                 acc = TripAccumulator.restore(cont.stats)
                 // Маркер .uploaded перестанет совпадать (size/mtime) — после stop
@@ -131,7 +135,7 @@ object TripLogger {
             Journal.line("trip log: не открыть ${f.name}: ${it.message}")
             return
         }
-        writer = w
+        out = w
         file = f
         acc = TripAccumulator()
         resetCounters(app)
@@ -141,9 +145,8 @@ object TripLogger {
     private fun resetCounters(app: Context) {
         lastRowTs = 0L
         lastFrameAt = 0L
-        lastFlushAt = SystemClock.elapsedRealtime()
-        lastLiveAt = 0L
-        lastSideAt = 0L
+        pending.setLength(0)
+        pendingBytes = 0
         faultLogged = false
         TripStore.clearRotateRequest(app)
         job?.cancel()
@@ -160,37 +163,41 @@ object TripLogger {
     }
 
     /** Дописывает существующий CSV без повторного заголовка. */
-    private fun openAppend(f: File): BufferedWriter {
+    private fun openAppend(f: File): OutputStream {
         require(f.isFile) { "нет файла ${f.name}" }
-        return BufferedWriter(OutputStreamWriter(FileOutputStream(f, true), Charsets.UTF_8))
+        return FileOutputStream(f, true)
     }
 
     /** Открывает файл с заголовком; ошибка — на совести вызывающего. */
-    private fun open(f: File): BufferedWriter {
-        val out = FileOutputStream(f, false)
+    private fun open(f: File): OutputStream {
+        val o = FileOutputStream(f, false)
         try {
-            val w = BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8))
-            w.write(TripCsv.HEADER + "\n")
-            w.flush()
-            return w
+            o.write((TripCsv.HEADER + "\n").toByteArray(Charsets.UTF_8))
+            o.flush()
+            return o
         } catch (t: Throwable) {
-            runCatching { out.close() }
+            runCatching { o.close() }
             throw t
         }
     }
 
     private fun closeWriter() {
-        val w = writer ?: return
-        writer = null
-        runCatching { w.flush() }
-        runCatching { w.close() }
+        val o = out ?: return
+        out = null
+        val data = if (pending.isNotEmpty()) pending.toString().toByteArray(Charsets.UTF_8) else null
+        pending.setLength(0)
+        pendingBytes = 0
+        runCatching {
+            if (data != null) o.write(data)
+            o.flush()
+        }
+        runCatching { o.close() }
     }
 
     @Synchronized
     fun record(s: VehicleGateway.State) {
         val a = acc ?: return
-        // writer может быть null после IOException: счёт и live.stats продолжают работать.
-        val w = writer
+        val w = out
         runCatching {
             val frameAt = s.receivedAtMs ?: 0L
             if (TripResume.pauseEndsTrip(lastFrameAt, frameAt)) {
@@ -200,28 +207,24 @@ object TripLogger {
             }
             if (frameAt > 0L) lastFrameAt = frameAt
             a.feed(TripSample.of(s))
-            val now = SystemClock.elapsedRealtime()
-            if (lastLiveAt == 0L || now - lastLiveAt >= LIVE_MS) {
-                lastLiveAt = now
-                val ctx = appCtx
-                if (ctx != null) {
-                    if (TripStore.takeRotateRequest(ctx) && !TripResume.justStarted(a.stats())) {
-                        rotate()
-                        return
-                    }
-                    TripStore.writeLive(ctx, a.stats())
-                }
-            }
-            if (lastSideAt == 0L || now - lastSideAt >= SIDECAR_MS) {
-                lastSideAt = now
-                writeSidecar()
+            val stats = a.stats()
+            TripLiveBus.publish(TripStatsCodec.fileText(stats))
+            val ctx = appCtx
+            if (ctx != null && TripStore.takeRotateRequest(ctx) && !TripResume.justStarted(stats)) {
+                rotate()
+                return
             }
             if (w != null && (lastRowTs == 0L || s.ts - lastRowTs >= 1_000L || s.ts < lastRowTs)) {
                 lastRowTs = s.ts
-                w.write(row(s, a) + "\n")
-                if (now - lastFlushAt >= FLUSH_MS) {
+                val line = row(s, a) + "\n"
+                pending.append(line)
+                pendingBytes += line.toByteArray(Charsets.UTF_8).size
+                if (shouldFlushCsv(pendingBytes)) {
+                    w.write(pending.toString().toByteArray(Charsets.UTF_8))
                     w.flush()
-                    lastFlushAt = now
+                    pending.setLength(0)
+                    pendingBytes = 0
+                    writeSidecar()
                 }
             }
         }.onFailure { t ->
@@ -257,8 +260,12 @@ object TripLogger {
     /** Текущие накопленные значения поездки; null — запись не идёт. */
     @Synchronized
     fun stats(): TripStats? {
-        if (file == null) return null
-        return acc?.stats() ?: TripStore.readLive(appCtx ?: return null)
+        acc?.stats()?.let { return it }
+        val now = System.currentTimeMillis()
+        TripStore.readLiveFromBus()?.takeIf { TripStore.isFresh(it, now) }?.let { return it }
+        val ctx = appCtx ?: return null
+        val live = TripStore.readLive(ctx) ?: return null
+        return live.takeIf { TripStore.isFresh(it, now) }
     }
 
     private fun StringBuilder.appendStats(s: TripStats) {
@@ -279,7 +286,7 @@ object TripLogger {
         ROTATED,
         /** Запись в другом процессе: запрос передан файлом `rotate.req`. */
         REQUESTED,
-        /** Запись нигде не идёт (`live.stats` не свежий): запрос не создаём. */
+        /** Запись нигде не идёт (RAM-статистика не свежая): запрос не создаём. */
         NOT_RECORDING,
         /** Файл-запрос не записался. */
         FAILED
@@ -296,9 +303,9 @@ object TripLogger {
             return RotateResult.ROTATED
         }
         val app = ctx.applicationContext
-        // Без свежего live.stats запрос никто не заберёт — он «повис» бы до
+        // Без свежей RAM-статистики запрос никто не заберёт — он «повис» бы до
         // следующего старта записи и тихо сработал бы не тогда.
-        if (!TripStore.liveFresh(app, TripStore.readLive(app), System.currentTimeMillis())) {
+        if (!TripStore.liveFresh(app, TripStore.readLive(app, 300L), System.currentTimeMillis())) {
             return RotateResult.NOT_RECORDING
         }
         // Запись ведёт другой процесс (`:cluster`) — передаём запрос файлом.
@@ -336,14 +343,18 @@ object TripLogger {
         val f = file
         val st = acc?.stats()
         val hasFrames = st != null && st.endWall > 0L
-        if (f != null && hasFrames) writeSidecar()
+        val hadLocal = f != null || out != null || acc != null
+        if (!hadLocal) return
+        // Сначала обязательно сбросить/закрыть CSV, затем sidecar: иначе sidecar опередит CSV.
         closeWriter()
-        // Сессия без единого кадра (EvoCar не ответил): пустой файл не оставляем,
-        // иначе он съедает лимит KEEP_FILES и в истории появляется дата 1970.
+        if (f != null && hasFrames) writeSidecar()
         if (f != null && !hasFrames) {
             runCatching { f.delete() }
             runCatching { TripStore.sidecar(f).delete() }
         }
+        pending.setLength(0)
+        pendingBytes = 0
+        runCatching { TripLiveBus.publish(null) }
         appCtx?.let { TripStore.clearLive(it) }
     }
 
@@ -359,16 +370,19 @@ object TripLogger {
     fun delete(f: File): Boolean {
         // Текущий файл пишется прямо сейчас — не даём удалить его из UI.
         if (f == file) return false
-        // Запись может вести другой процесс (:cluster): живой live.stats + самый свежий CSV.
+        // Запись может вести другой процесс (:cluster): свежая RAM-статистика + самый свежий CSV.
         val dir = f.parentFile
         if (dir != null) {
-            val live = runCatching {
+            val live = TripStore.readLiveFromBus(300L) ?: runCatching {
                 TripStatsCodec.decode(File(dir, "live.stats").takeIf { it.isFile }?.readText())
             }.getOrNull()
+            val newest = dir.listFiles { c -> c.isFile && c.name.startsWith("trip_") && c.name.endsWith(".csv") }
+                ?.maxByOrNull { it.lastModified() }
             if (live != null && System.currentTimeMillis() - live.endWall in 0..5_000L) {
-                val newest = dir.listFiles { c -> c.isFile && c.name.startsWith("trip_") && c.name.endsWith(".csv") }
-                    ?.maxByOrNull { it.lastModified() }
                 if (newest?.absolutePath == f.absolutePath) return false
+            } else if (newest?.absolutePath == f.absolutePath &&
+                TripStore.looksActive(f, System.currentTimeMillis())) {
+                return false
             }
         }
         return runCatching {
@@ -393,14 +407,18 @@ object TripLogger {
     @Synchronized
     fun stop() {
         // Отменяем ещё не завершённое фоновое открытие (start → stop подряд).
+        val hadLocal = file != null || out != null || acc != null
         starting = false
         startGen++
+        startJob?.cancel()
+        startJob = null
         job?.cancel()
         job = null
         val f = file
         finalizeCurrent()
         file = null
         acc = null
+        if (hadLocal) runCatching { TripLiveBus.stopServer() }
         val app = appCtx
         if (f != null && f.isFile && app != null) {
             // Сразу не шлём: после короткой стоянки поездка продолжится в том же файле, и он ушёл бы дважды.

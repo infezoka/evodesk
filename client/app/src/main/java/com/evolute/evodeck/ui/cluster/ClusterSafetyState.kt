@@ -59,6 +59,9 @@ class ClusterSafetyState(
 
     fun isEnabled(): Boolean = read(ENABLED) == "1"
 
+    /** Сессия слоя открыта (begin() прошёл, но закрытия ещё не было). */
+    fun isSessionOpen(): Boolean = read(STATE) == RUNNING
+
     /** Нет файла — блокировки нет: слой ещё ни разу не падал. */
     fun isBlocked(): Boolean =
         read(ENABLED) == "0" || crashes >= MAX_CRASHES || quickReboots >= MAX_QUICK_REBOOTS

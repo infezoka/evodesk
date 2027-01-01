@@ -31,13 +31,13 @@ object TripUploader {
 
     /**
      * Пишущаяся сейчас поездка: в этом процессе — [TripLogger.currentFile]; в другом
-     * (`:cluster`) — самый свежий CSV при живом `live.stats`. Её не отправляем, пока
+     * (`:cluster`) — самый свежий CSV при свежей RAM-статистике. Её не отправляем, пока
      * пишется: иначе каждый раз уходит весь растущий файл.
      */
     fun activeFile(ctx: Context): File? {
         TripLogger.currentFile()?.let { return it }
         val app = ctx.applicationContext
-        if (!TripStore.liveFresh(app, TripStore.readLive(app), System.currentTimeMillis())) return null
+        if (!TripStore.liveFresh(app, TripStore.readLive(app, 300L), System.currentTimeMillis())) return null
         return TripUploadPlan.tripFiles(TripStore.dir(app)).lastOrNull()
     }
 

@@ -20,6 +20,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.Process
+import android.os.SystemClock
 import android.view.Display
 import android.view.Gravity
 import android.view.View
@@ -28,6 +29,7 @@ import android.util.Log
 import com.evolute.evodeck.core.GearMapper
 import com.evolute.evodeck.core.RangeSignals
 import com.evolute.evodeck.core.VehicleGateway
+import com.evolute.evodeck.core.VehicleBus
 import com.evolute.evodeck.core.navi.NaviMonitor
 import com.evolute.evodeck.core.climate.ClimateCalibrationStore
 import com.evolute.evodeck.core.cluster.media.CoverLayerPolicy
@@ -51,10 +53,17 @@ class ClusterOverlayService : Service() {
     private var clusterDisplayId = Display.DEFAULT_DISPLAY
     private var appOpsWatcher: AppOpsManager.OnOpChangedListener? = null
     private var guard: Messenger? = null
+    /** Привязка к сторожу не завершилась за отведённое время — слой без сторожа не оставляем. */
+    private val bindTimeout = Runnable {
+        if (!ending && guard == null) {
+            Log.w(TAG, "guard bind timeout")
+            teardown()
+        }
+    }
     private val climateCal by lazy { ClimateCalibrationStore(this) }
     @Volatile private var ending = false
-    private var vehicleMtime = 0L
-    private var vehicleCache: org.json.JSONObject? = null
+    @Volatile private var busFrame: VehicleBus.Frame? = null
+    private var vehicleSub: AutoCloseable? = null
     /** До какого uptime повторяем показ, пока дисплей приборки не готов; 0 — повторов нет. */
     private var showRetryUntil = 0L
     /** Единственная цепочка повторов: новый запуск заменяет прежний отложенный проход. */
@@ -78,21 +87,15 @@ class ClusterOverlayService : Service() {
     /** Режим «только обложка трека» (тумблер cluster_cover при выключенном слое). */
     private var mediaOnly = false
 
-    /**
-     * Раз в 1 с. Цепочка EvoCar watch (1 с) → VehicleGateway tail (1 с) → vehicle.json → здесь (1 с)
-     * даёт задержку 1–3 с: скорость и передача — информационные, штатный спидометр QNX не заменяют.
-     * Частоту не повышаем: это не уменьшило бы задержку источника (docs/GEAR-SPEED-SIGNALS.md).
-     */
-    /** Скрыты ли окна EvoDeck из-за активного звонка. */
-    private var hiddenForCall = false
-
+    /** Период обновления слоя: 0,25 с, как и поток EvoCar/шина. */
     private val updater = object : Runnable {
         override fun run() {
             updateCallVisibility()
             updateFromVehicle()
-            handler.postDelayed(this, 1_000)
+            handler.postDelayed(this, 250L)
         }
     }
+    private var hiddenForCall = false
 
     private fun isInCall(): Boolean = ClusterLayerPolicy.inCall(
         getSystemService(AudioManager::class.java)?.mode ?: AudioManager.MODE_NORMAL
@@ -123,15 +126,30 @@ class ClusterOverlayService : Service() {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             if (suspended) return
             if (service == null) { teardown(); return }
+            handler.removeCallbacks(bindTimeout)
             val m = Messenger(service)
             guard = m
             runCatching {
                 // Смерть сторожа, которого мы уже отпустили (suspendLayer), — не сбой.
                 service.linkToDeath({ handler.post { if (guard === m) teardown() } }, 0)
-            }.onFailure { teardown() }
+            }.onFailure { teardown(); return }
+            handler.removeCallbacks(beat)
+            handler.post(beat)
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            if (suspended) return
+            guard = null
+            teardown()
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            if (suspended) return
+            guard = null
+            teardown()
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
             if (suspended) return
             guard = null
             teardown()
@@ -140,15 +158,10 @@ class ClusterOverlayService : Service() {
 
     private val beat = object : Runnable {
         override fun run() {
-            val m = guard
-            if (m != null) {
-                runCatching {
-                    m.send(Message.obtain(null, ClusterGuardService.MSG_BEAT, Process.myPid(), 0))
-                }.onFailure { teardown() }
-            } else {
-                // Пока привязка не установлена, сторож читает файл.
-                ClusterSafety.beat(this@ClusterOverlayService)
-            }
+            val m = guard ?: return
+            runCatching {
+                m.send(Message.obtain(null, ClusterGuardService.MSG_BEAT, Process.myPid(), 0))
+            }.onFailure { teardown(); return }
             handler.postDelayed(this, 500)
         }
     }
@@ -260,6 +273,7 @@ class ClusterOverlayService : Service() {
         // автомобиля живым: без него каждая карточка показывает «—». Только после проверок
         // раскладки, дисплея и сессии безопасности: отказ не должен оставлять поток жить.
         runCatching { VehicleGateway.start(this, persistent = false) }
+        ensureBus()
         if (!show(widgets)) {
             retryShow()
             return START_NOT_STICKY
@@ -270,11 +284,16 @@ class ClusterOverlayService : Service() {
         handler.removeCallbacks(markStable)
         handler.postDelayed(markStable, ClusterSafetyState.STABLE_MS)
         ClusterGuardService.start(this)
-        runCatching {
+        val bound = runCatching {
             bindService(Intent(this, ClusterGuardService::class.java), guardConnection, BIND_AUTO_CREATE)
+        }.getOrDefault(false)
+        if (!bound) {
+            teardown()
+            return START_NOT_STICKY
         }
+        handler.removeCallbacks(bindTimeout)
+        handler.postDelayed(bindTimeout, BIND_TIMEOUT_MS)
         handler.removeCallbacks(beat)
-        handler.post(beat)
         handler.removeCallbacks(updater)
         handler.post(updater)
         watchDisplay()
@@ -310,9 +329,12 @@ class ClusterOverlayService : Service() {
         if (ending) return
         Log.i(TAG, "cluster display is off: layer suspended")
         suspended = true
+        handler.removeCallbacks(bindTimeout)
         handler.removeCallbacks(beat)
         handler.removeCallbacks(updater)
         handler.removeCallbacks(showRetry)
+        vehicleSub?.close()
+        vehicleSub = null
         handler.removeCallbacks(markStable)
         sendBye()
         guard = null
@@ -345,6 +367,9 @@ class ClusterOverlayService : Service() {
 
     override fun onDestroy() {
         // Отложенные повторы startLayer/beat/updater не должны ожить после destroy.
+        vehicleSub?.close()
+        vehicleSub = null
+        handler.removeCallbacks(bindTimeout)
         handler.removeCallbacksAndMessages(null)
         if (!ending) {
             sendBye()
@@ -506,44 +531,47 @@ class ClusterOverlayService : Service() {
         return ok
     }
 
+    private fun ensureBus() {
+        if (vehicleSub != null) return
+        vehicleSub = VehicleBus.subscribe { f -> busFrame = f }
+    }
+
     private fun updateFromVehicle() {
         if (cards.isEmpty()) return
         val time = java.time.LocalTime.now()
             .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
-        val data: org.json.JSONObject? = runCatching {
-            val f = java.io.File(filesDir, "vehicle.json")
-            val mt = f.lastModified()
-            if (mt > 0 && mt == vehicleMtime) vehicleCache
-            else if (f.exists()) org.json.JSONObject(f.readText()).also { vehicleMtime = mt; vehicleCache = it }
-            else null
-        }.getOrNull()
-        val fresh = data != null &&
-            data.optLong("ts", 0L) > 0 &&
-            System.currentTimeMillis() - data.optLong("ts", 0L) < 6_000
-        // UI-процесс имеет приоритет: если он просит поток, отдаём feed-lock ему.
-        // Иначе :cluster берёт поток сам только когда vehicle.json остыл.
-        val uiWanted = java.io.File(filesDir, "vehicle.ui-wanted").let {
-            it.isFile && System.currentTimeMillis() - it.lastModified() < 10_000L
-        }
-        if (uiWanted) {
+        val f = busFrame
+        val now = SystemClock.elapsedRealtime()
+        val fresh = f != null && now - f.receivedAtMs in 0..6_000L
+        val data = f?.json?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+        // Свежий кадр из другого процесса: поток ведёт UI/другой владелец — свой не поднимаем.
+        // Нет свежих кадров — :cluster забирает поток сам.
+        val otherOwner = fresh && f != null && !VehicleBus.isOwnFrame(f)
+        val uiWanted = VehicleGateway.isUiWantedFresh()
+        if (otherOwner || uiWanted) {
             if (VehicleGateway.isRunning) runCatching { VehicleGateway.stop() }
         } else if (!fresh) {
             runCatching { VehicleGateway.start(this, persistent = false) }
         }
-        val frame = frame(fresh, data, time)
+        val frame = frame(fresh, data, time, f?.receivedAtMs, f?.seq ?: 0L)
         cards.values.forEach { it.content = ClusterCardContent.of(it.content.kind, frame) }
     }
 
-    /** Кадр данных из vehicle.json. Нет ключа — null («—»), значения не подставляем. */
-    private fun frame(fresh: Boolean, data: org.json.JSONObject?, time: String): ClusterData {
+    /** Кадр данных из RAM-шины. Нет ключа — null («—»), значения не подставляем. */
+    private fun frame(fresh: Boolean, data: org.json.JSONObject?, time: String, receivedAtMs: Long? = null, sourceSeq: Long = 0L): ClusterData {
         val navi = if (cards.values.any { it.content.kind == ClusterWidget.Kind.CAMERA }) naviTexts(NaviMonitor.read(this))
         else listOf(ClusterCardText.NONE)
         if (!fresh || data == null) return ClusterData(
             time = time, navi = navi, brake = BrakeFrame.card(false) { null }
         )
         val speed = data.optInt("speed", -1).takeIf { it >= 0 }
+        val ts = data.optLong("ts", 0L)
+        val ageMs = receivedAtMs?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) }
         return ClusterData(
             fresh = true,
+            sourceAgeMs = ageMs,
+            sourceTimeMs = ts.takeIf { it > 0L },
+            sourceSeq = sourceSeq,
             time = time,
             navi = navi,
             speed = speed,
@@ -562,6 +590,7 @@ class ClusterOverlayService : Service() {
             rpmProven = rpmProven(data),
             coolant = optNum(data, "coolant"),
             brake = BrakeFrame.card(true, data::opt),
+            brakePedal = Tachometer.flag(data.opt("brake")),
             doors = doorsOf(data),
             moving = DoorStatus.moving(speed)
         )
@@ -621,8 +650,11 @@ class ClusterOverlayService : Service() {
     private fun teardown() {
         if (ending) return
         ending = true
+        handler.removeCallbacks(bindTimeout)
         handler.removeCallbacks(beat)
         handler.removeCallbacks(updater)
+        vehicleSub?.close()
+        vehicleSub = null
         sendBye()
         ClusterSafety.endClean(this, safetyBegan)
         runCatching { unbindService(guardConnection) }
@@ -759,6 +791,7 @@ class ClusterOverlayService : Service() {
         private const val NOTIF_ID = 4182
         private const val SHOW_RETRY_MS = 60_000L
         private const val RESUME_DELAY_MS = 2_000L
+        private const val BIND_TIMEOUT_MS = 3_000L
         /** Значение карточки: число (со знаком/дробью), необязательный пробел, единица. */
         /**
          * Можно ли показать окно виджета. С 1.82 размещение свободное: только экран
@@ -831,6 +864,10 @@ class ClusterOverlayService : Service() {
          */
         const val RESTORE_MIN_UPTIME_MS = 30_000L
 
+        /** Превью приборки открыто в этом процессе (ставит [ClusterActivity]). */
+        @Volatile
+        var sessionOpen: Boolean = false
+
         /**
          * Возврат слоя из UI EvoDeck (не из BootReceiver — инвариант 3 CLUSTER-SAFETY):
          * пользователь включал слой, а после ребута/апдейта процесса :cluster нет и
@@ -840,6 +877,12 @@ class ClusterOverlayService : Service() {
          */
         fun restoreFromUi(ctx: Context): Boolean {
             if (android.os.SystemClock.uptimeMillis() < RESTORE_MIN_UPTIME_MS) return false
+            // Превью открыто в этом процессе: не поднимаем слой поверх его сессии,
+            // иначе begin() слоя засчитает её как падение. Вернётся при следующем открытии EvoDeck.
+            if (sessionOpen) {
+                Log.i(TAG, "restore skipped: preview session is open")
+                return false
+            }
             // Зеркало тумблера обложки могло отстать (обновление со старой версии, API):
             // канон — features/f_cluster_cover основного процесса.
             // Обложка больше не требует слоя EvoDeck (штатная карточка через хук):

@@ -101,7 +101,7 @@ internal fun featureIcon(id: String): EvoIcon? = when (id) {
     "navi_camera" -> EvoIcons.cam
     "weather_location" -> EvoIcons.pin
     "acc_camrest" -> EvoIcons.moon
-    "firmware_logs", "logs" -> EvoIcons.doc
+    "firmware_logs", "logs", "script_logs" -> EvoIcons.doc
     "backup" -> EvoIcons.archive
     "diagnostics" -> EvoIcons.pulse
     "adb_console" -> EvoIcons.terminal

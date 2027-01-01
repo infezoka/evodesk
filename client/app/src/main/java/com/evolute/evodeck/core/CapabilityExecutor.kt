@@ -107,6 +107,7 @@ object CapabilityExecutor {
     ): String? {
         if (!on || feature.kind != Kind.TOGGLE) return null
         if (feature.id == InstallAutoGrant.FEATURE_ID) return null
+        if (feature.id == CoverBridge.FEATURE_ID) return null
         // Загрузка возвращает уже включённое: откат выключил бы его, хотя тумблер стоит. Дотянет хранитель.
         if (source == SOURCE_BOOT) return null
         // Повторное «вкл» через API при уже включённом тумблере: откат сам включил бы AVAS, повторит AvasKeeper.

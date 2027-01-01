@@ -91,6 +91,11 @@ object FeatureCatalog {
             "При ACC off гасит камеры (EVS, регистратор, 360°), при включении поднимает",
             "evo-camrest.sh", listOf("start"), listOf("stop"),
             risk = Risk.CAUTION, requires = listOf("root ADB"), rollback = "evo-camrest.sh stop"),
+        tgl(com.evolute.evodeck.core.ScriptLogs.FEATURE_ID, S_SERVICE,
+            "Подробные логи скриптов",
+            "Диагностический режим: писать логи apply-скриптов (частая запись на флэш)",
+            "", emptyList(), emptyList(), risk = Risk.CAUTION,
+            rollback = "выключить тумблер"),
         tgl(com.evolute.evodeck.core.InstallAllowBridge.FEATURE_ID, S_SERVICE,
             "Установка APK (неизвестные источники)",
             "Сторонние установщики: конфиг установщика через bind-mount",
@@ -160,7 +165,7 @@ object FeatureCatalog {
         // название/исполнителя/обложку активного локального плеера через нативный хук.
         // Скрипта нет — Applier → CoverBridge; по умолчанию вкл.
         tgl(com.evolute.evodeck.core.CoverBridge.FEATURE_ID, S_CLUSTER, "Обложка трека на приборке",
-            "Штатная карточка media.listen: название, исполнитель и обложка",
+            "Штатная карточка media.listen: штатная / EvoDeck / скрыта",
             "", emptyList(), emptyList(),
             rollback = "выключить тумблер"),
 

@@ -196,7 +196,7 @@ class Adb(
         if (AdbRootPolicy.productionBuild(props)) {
             Journal.line("adb: ro.debuggable=0 — adbd, скорее всего, откажет в root")
         }
-        if (props.isNotEmpty() && !AdbRootPolicy.tcpPortConfigured(props)) {
+        if (AdbRootPolicy.portCheckRequired(props)) {
             // Без порта перезапущенный adbd может не слушать TCP: ADB пропадёт до ребута.
             val set = runCatching { shell("setprop persist.adb.tcp.port $PORT; getprop persist.adb.tcp.port").output.trim() }
                 .getOrNull()

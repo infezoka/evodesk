@@ -17,7 +17,7 @@ import kotlin.math.sqrt
 object ClusterGlyph {
 
     /** Нет типа — нет значка: двери рисует [DoorStatusPainter], медиа убрана. */
-    fun has(kind: Kind): Boolean = kind != Kind.DOORS && kind != Kind.MEDIA
+    fun has(kind: Kind): Boolean = kind != Kind.DOORS && kind != Kind.MEDIA && kind != Kind.TACHO
 
     /**
      * Состояние значка. [level] — 0..1 или null. [flow] — направление энергии: −1 в батарею, +1 из неё, 0 — покой.
@@ -73,7 +73,7 @@ object ClusterGlyph {
         Kind.BRAKE -> Motion.REGEN
         Kind.CAMERA -> Motion.SCAN
         // Скорость и передачу крупно показывает штатная приборка: второй движущийся прибор рядом не нужен.
-        Kind.SPEED, Kind.GEAR, Kind.DOORS, Kind.MEDIA -> null
+        Kind.SPEED, Kind.GEAR, Kind.DOORS, Kind.MEDIA, Kind.TACHO -> null
     }
 
     /** Движется ли значок сейчас. Нет процесса — нет и кадров. */
@@ -145,6 +145,7 @@ object ClusterGlyph {
             Kind.RANGE -> plain(RangeSignals.formatTotal(d.range) != ClusterCardText.NONE)
                 .let { if (it.known) it.copy(active = d.moving) else it }
             Kind.FUEL -> RangeSignals.fuelFraction(d.fuel)?.let { plain(true).copy(level = it) } ?: NO_DATA
+            Kind.TACHO -> NO_DATA
             else -> NO_DATA
         }
     }
