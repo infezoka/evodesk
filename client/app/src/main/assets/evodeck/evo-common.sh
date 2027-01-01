@@ -443,7 +443,7 @@ evo_se_open() {
     fi
     trap '_evo_se_cleanup' EXIT
     trap 'exit 1' INT TERM HUP
-    [ "$OLD" = Enforcing ] && evo_se_owe
+    [ "$OLD" = Permissive ] || evo_se_owe
     setenforce 0 2>/dev/null
     return 0
 }

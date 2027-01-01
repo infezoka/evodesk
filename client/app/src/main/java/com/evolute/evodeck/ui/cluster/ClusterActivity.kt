@@ -43,6 +43,7 @@ class ClusterActivity : ComponentActivity() {
     private var startedAt = 0L
     private var began = false
     private var vehicleHeld = false
+    private var sessionOpen = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,6 +74,8 @@ class ClusterActivity : ComponentActivity() {
             return
         }
         began = true
+        ClusterOverlayService.sessionOpen = true
+        sessionOpen = true
 
         // В preview гейтвей мог быть не запущен (главный экран закрыт) — иначе все виджеты «—».
         // Свой держатель: закрытие превью не гасит поток другим экранам.
@@ -116,6 +119,10 @@ class ClusterActivity : ComponentActivity() {
             ClusterSafety.endClean(this)
             ClusterGuardService.stop(this)
             began = false
+        }
+        if (sessionOpen) {
+            ClusterOverlayService.sessionOpen = false
+            sessionOpen = false
         }
         if (vehicleHeld) {
             VehicleGateway.stop(VEHICLE_OWNER)

@@ -839,6 +839,10 @@ class ClusterOverlayService : Service() {
          */
         const val RESTORE_MIN_UPTIME_MS = 30_000L
 
+        /** Превью приборки открыто в этом процессе (ставит [ClusterActivity]). */
+        @Volatile
+        var sessionOpen: Boolean = false
+
         /**
          * Возврат слоя из UI EvoDeck (не из BootReceiver — инвариант 3 CLUSTER-SAFETY):
          * пользователь включал слой, а после ребута/апдейта процесса :cluster нет и
@@ -848,6 +852,12 @@ class ClusterOverlayService : Service() {
          */
         fun restoreFromUi(ctx: Context): Boolean {
             if (android.os.SystemClock.uptimeMillis() < RESTORE_MIN_UPTIME_MS) return false
+            // Превью открыто в этом процессе: не поднимаем слой поверх его сессии,
+            // иначе begin() слоя засчитает её как падение. Вернётся при следующем открытии EvoDeck.
+            if (sessionOpen) {
+                Log.i(TAG, "restore skipped: preview session is open")
+                return false
+            }
             // Зеркало тумблера обложки могло отстать (обновление со старой версии, API):
             // канон — features/f_cluster_cover основного процесса.
             // Обложка больше не требует слоя EvoDeck (штатная карточка через хук):

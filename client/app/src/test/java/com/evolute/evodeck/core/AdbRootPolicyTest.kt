@@ -177,6 +177,12 @@ class AdbRootPolicyTest {
     }
 
     @Test
+    fun emptyProbeMeansPortNotConfigured() {
+        assertFalse(AdbRootPolicy.tcpPortConfigured(AdbRootPolicy.parseProps("")))
+        assertFalse(AdbRootPolicy.tcpPortConfigured(emptyMap()))
+    }
+
+    @Test
     fun contextAndEnforceFallbacks() {
         // attr/current пуст — берём id -Z; getenforce нет — /sys/fs/selinux/enforce
         val p = AdbRootPolicy.parseProps("uid=0\nctx=\nidz=u:r:shell:s0\nenf=\nsel=1")

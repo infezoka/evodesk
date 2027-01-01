@@ -1514,7 +1514,7 @@ private fun WidgetGrid(
                                 } else {
                                     val s = fogStore.get().copy(master = on)
                                     fogStore.set(s)
-                                    VehicleGateway.start(ctx)
+                                    FogBrakeRuntime.holdFeed(ctx, on)
                                     scope.launch(Dispatchers.IO) { FogBrakeRuntime.apply(s) }
                                 }
                             },
