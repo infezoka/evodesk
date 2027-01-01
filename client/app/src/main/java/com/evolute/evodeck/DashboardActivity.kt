@@ -348,6 +348,7 @@ class DashboardActivity : ComponentActivity() {
      * может не прийти — тогда Runnable крутился бы вечно и держал Activity.
      */
     private val dialogTickers = ArrayList<Pair<android.os.Handler, Runnable>>()
+    private val dialogFeedOwners = HashSet<String>()
 
     private fun trackTicker(handler: android.os.Handler, r: Runnable) {
         dialogTickers += handler to r
@@ -358,9 +359,23 @@ class DashboardActivity : ComponentActivity() {
         dialogTickers.removeAll { it.second === r }
     }
 
+    /** Диалог держит поток машины под своим именем до закрытия или уничтожения экрана. */
+    private fun holdDialogFeed(): String {
+        val owner = com.evolute.evodeck.core.FeedOwners.unique("dialog")
+        dialogFeedOwners += owner
+        VehicleGateway.start(this, owner = owner)
+        return owner
+    }
+
+    private fun releaseDialogFeed(owner: String) {
+        if (dialogFeedOwners.remove(owner)) VehicleGateway.stop(owner)
+    }
+
     override fun onDestroy() {
         dialogTickers.forEach { (h, r) -> h.removeCallbacks(r) }
         dialogTickers.clear()
+        dialogFeedOwners.toList().forEach { VehicleGateway.stop(it) }
+        dialogFeedOwners.clear()
         super.onDestroy()
     }
 
@@ -3125,12 +3140,12 @@ class DashboardActivity : ComponentActivity() {
     }
 
     private fun fogBrakeDialog() {
-        VehicleGateway.start(this)
         val store = FogBrakeStore(this)
         if (!store.eulaAccepted) {
             fogBrakeEulaDialog(store) { fogBrakeDialog() }
             return
         }
+        val feedOwner = holdDialogFeed()
         val s = store.get()
         val installed = fogBrakeInstalled()
         val density = resources.displayMetrics.density
@@ -3340,6 +3355,7 @@ class DashboardActivity : ComponentActivity() {
         defaults.setOnClickListener {
             val d = FogBrakeSettings()
             store.set(d)
+            FogBrakeRuntime.holdFeed(this, false)
             FogBrakeRuntime.apply(d)
             toast("Настройки сброшены")
             dialog.dismiss()
@@ -3368,6 +3384,7 @@ class DashboardActivity : ComponentActivity() {
                     regenOffKw = (kw * 0.6).coerceAtLeast(0.2)
                 )
                 store.set(ns)
+                FogBrakeRuntime.holdFeed(this@DashboardActivity, ns.master)
                 FogBrakeRuntime.apply(ns)
                 toast(if (ns.master) "Автоматика ПТФ включена" else "Автоматика ПТФ выключена")
                 dialog.dismiss()
@@ -3376,7 +3393,10 @@ class DashboardActivity : ComponentActivity() {
                 FogBrakeRuntime.testPulse { msg -> runOnUiThread { toast(msg) } }
             }
         }
-        dialog.setOnDismissListener { untrackTicker(handler, updater) }
+        dialog.setOnDismissListener {
+            untrackTicker(handler, updater)
+            releaseDialogFeed(feedOwner)
+        }
         dialog.show()
     }
 
@@ -3400,7 +3420,7 @@ class DashboardActivity : ComponentActivity() {
     }
 
     private fun climateCalDialog() {
-        VehicleGateway.start(this)
+        val feedOwner = holdDialogFeed()
         val density = resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
 
@@ -3486,7 +3506,10 @@ class DashboardActivity : ComponentActivity() {
                 refresh()
             }
         }
-        dialog.setOnDismissListener { untrackTicker(handler, updater) }
+        dialog.setOnDismissListener {
+            untrackTicker(handler, updater)
+            releaseDialogFeed(feedOwner)
+        }
         dialog.show()
     }
 

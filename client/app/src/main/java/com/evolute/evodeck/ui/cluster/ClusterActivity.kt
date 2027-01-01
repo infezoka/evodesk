@@ -52,6 +52,7 @@ class ClusterActivity : ComponentActivity() {
     private var startedAt = 0L
     private var began = false
     private var vehicleHeld = false
+    private var sessionOpen = false
     private var previewArg = false
     private var contentShown = false
     private var guard: Messenger? = null
@@ -84,6 +85,8 @@ class ClusterActivity : ComponentActivity() {
             if (!began) {
                 if (!ClusterSafety.begin(this@ClusterActivity)) { finish(); return }
                 began = true
+                ClusterOverlayService.sessionOpen = true
+                sessionOpen = true
                 VehicleGateway.start(this@ClusterActivity, owner = VEHICLE_OWNER)
                 vehicleHeld = true
             }
@@ -187,6 +190,10 @@ class ClusterActivity : ComponentActivity() {
         if (guardStarted) {
             ClusterGuardService.stop(this)
             guardStarted = false
+        }
+        if (sessionOpen) {
+            ClusterOverlayService.sessionOpen = false
+            sessionOpen = false
         }
         if (vehicleHeld) {
             VehicleGateway.stop(VEHICLE_OWNER)

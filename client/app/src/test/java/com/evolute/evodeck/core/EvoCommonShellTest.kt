@@ -45,7 +45,8 @@ class EvoCommonShellTest {
             // Запасной путь команд EvoDeck: настоящий su на Linux ждал бы пароль без конца.
             "su" to "exit 1",
             "setenforce" to "[ -f $root/broken ] && exit 1; echo \$1 > $root/enf",
-            "getenforce" to "read -r e < $root/enf; [ \"\$e\" = 1 ] && echo Enforcing || echo Permissive"
+            "getenforce" to "if [ -f $root/silent ]; then rm -f $root/silent; exit 0; fi; " +
+                "read -r e < $root/enf; [ \"\$e\" = 1 ] && echo Enforcing || echo Permissive"
         )) file("bin/$n").apply { writeText("#!/bin/sh\n$b\n"); setExecutable(true) }
         file("enf").writeText("1\n")
     }
@@ -124,6 +125,17 @@ class EvoCommonShellTest {
         )
         assertFalse(out, SelinuxHoldPolicy.isLive(SelinuxHoldPolicy.parseScan(out).holds.single()))
         assertEquals(out, "1", mode())
+        assertEquals(out, emptyList<String>(), holds())
+    }
+
+    /** Режим SELinux не прочитан (getenforce молчит) — это не Permissive, Enforcing всё равно возвращается. */
+    @Test
+    fun unreadableModeIsOwed() {
+        script("a", "evo_se_open\necho inside=\$(cat $root/enf)\nevo_se_close")
+        val out = run(": > $root/silent\nrun a\n")
+        assertTrue(out, out.contains("inside=0"))
+        assertEquals(out, "1", mode())
+        assertFalse(out, debt)
         assertEquals(out, emptyList<String>(), holds())
     }
 
