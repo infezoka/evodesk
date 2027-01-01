@@ -90,4 +90,20 @@ class ClusterLayerPolicyTest {
         }
         assertFalse(ClusterLayerPolicy.inCall(-1))
     }
+
+    /** Сторож не поднялся на загрузке: две новые попытки, потом слой закрывается. */
+    @Test
+    fun guardTimeoutIsRetriedTwice() {
+        assertEquals(listOf(true, true, false), (1..3).map(ClusterLayerPolicy::retryGuard))
+    }
+
+    /** Остановка непривязанного сторожа роняет его процесс: startForeground он ещё не вызвал. */
+    @Test
+    fun guardIsNotStoppedBeforeItConnects() {
+        val dir = listOf(java.io.File("src/main/java"), java.io.File("app/src/main/java")).first { it.isDirectory }
+        val calls = dir.walkTopDown().filter { it.extension == "kt" }.flatMap { f ->
+            Regex("""ClusterGuardService\.stop\(([^)]*)\)""").findAll(f.readText()).map { it.groupValues[1] }
+        }.toList()
+        assertEquals(List(4) { "this, connected" }, calls)
+    }
 }

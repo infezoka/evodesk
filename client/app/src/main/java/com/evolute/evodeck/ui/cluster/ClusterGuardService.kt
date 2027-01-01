@@ -187,7 +187,13 @@ class ClusterGuardService : Service() {
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
         }
 
-        fun stop(ctx: android.content.Context) {
+        /**
+         * [connected] — к сторожу успели привязаться. Если нет, он мог ещё не вызвать startForeground, и остановка уронила бы
+         * его процесс (RemoteServiceException, было на машине 02.01.2027). Тогда не трогаем: без открытой сессии сторож через
+         * [ClusterGuardPolicy.GRACE_MS] остановится сам, поэтому сессию закрываем до этого вызова.
+         */
+        fun stop(ctx: android.content.Context, connected: Boolean) {
+            if (!connected) return
             ctx.stopService(Intent(ctx, ClusterGuardService::class.java))
         }
     }

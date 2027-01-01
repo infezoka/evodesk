@@ -41,6 +41,15 @@ object ClusterLayerPolicy {
      */
     fun shouldBeginSafety(alreadyBegan: Boolean): Boolean = !alreadyBegan
 
+    /** Повторов после первой попытки, если сторож не привязался вовремя. */
+    const val GUARD_RETRIES = 2
+
+    /**
+     * Сторож не привязался: [tries] — сколько попыток подряд уже не удалось, с этой. true — снять окна и поднять слой заново,
+     * false — закрыть слой. При загрузке ГУ процесс сторожа стартует долго, а закрытый слой сам не вернётся.
+     */
+    fun retryGuard(tries: Int): Boolean = tries <= GUARD_RETRIES
+
     /**
      * Идёт вызов: MODE_RINGTONE (1, входящий звонит), MODE_IN_CALL (2),
      * MODE_IN_COMMUNICATION (3) из `AudioManager`.
