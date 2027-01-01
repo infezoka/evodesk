@@ -178,8 +178,10 @@ class AdbRootPolicyTest {
 
     @Test
     fun emptyProbeMeansPortNotConfigured() {
-        assertFalse(AdbRootPolicy.tcpPortConfigured(AdbRootPolicy.parseProps("")))
-        assertFalse(AdbRootPolicy.tcpPortConfigured(emptyMap()))
+        assertTrue(AdbRootPolicy.portCheckRequired(AdbRootPolicy.parseProps("")))
+        assertTrue(AdbRootPolicy.portCheckRequired(emptyMap()))
+        assertFalse(AdbRootPolicy.portCheckRequired(AdbRootPolicy.parseProps("tcp=5555")))
+        assertFalse(AdbRootPolicy.portCheckRequired(AdbRootPolicy.parseProps("ptcp=5555")))
     }
 
     @Test

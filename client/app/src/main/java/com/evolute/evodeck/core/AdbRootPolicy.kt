@@ -98,6 +98,9 @@ object AdbRootPolicy {
     fun tcpPortConfigured(props: Map<String, String>): Boolean =
         listOf("tcp", "ptcp").any { k -> props[k].orEmpty().let { it.isNotEmpty() && it != "0" } }
 
+    /** Нужна ли проверка/запись TCP-порта перед root-перезапуском: пустой probe — тоже «не задан». */
+    fun portCheckRequired(props: Map<String, String>): Boolean = !tcpPortConfigured(props)
+
     /**
      * Одна команда до любых решений: uid и SELinux-контекст shell-процесса adbd, режим
      * SELinux, наличие `su` и свойства adbd. Каждый ключ — отдельным `echo`, без кавычек и

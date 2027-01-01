@@ -3052,6 +3052,7 @@ class DashboardActivity : ComponentActivity() {
         }
         ll.addView(warning)
 
+        var currentDialog: AlertDialog? = null
         if (installed) {
             val banner = android.widget.TextView(this).apply {
                 text = "Обнаружено отдельное приложение FogBrake. Этот функционал уже встроен в EvoDeck. " +
@@ -3071,7 +3072,10 @@ class DashboardActivity : ComponentActivity() {
                 ) {
                     uninstallFogBrake { ok ->
                         toast(if (ok) "FogBrake удалён" else "Не удалось удалить FogBrake")
-                        if (ok) fogBrakeDialog()
+                        if (ok) {
+                            currentDialog?.dismiss()
+                            fogBrakeDialog()
+                        }
                     }
                 }
             }
@@ -3234,6 +3238,7 @@ class DashboardActivity : ComponentActivity() {
             .setNeutralButton("Тест лампы", null)
             .setNegativeButton("Отмена", null)
             .create()
+        currentDialog = dialog
 
         val defaults = android.widget.Button(this).apply {
             text = "Вернуть по умолчанию"
@@ -3282,6 +3287,7 @@ class DashboardActivity : ComponentActivity() {
         dialog.setOnDismissListener {
             untrackTicker(handler, updater)
             releaseDialogFeed(feedOwner)
+            if (currentDialog === dialog) currentDialog = null
         }
         dialog.show()
     }
