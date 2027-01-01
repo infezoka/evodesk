@@ -73,7 +73,9 @@ internal object StageFiles {
         name.endsWith(".dex") || name.endsWith(".json") -> listOf("apply/$name" to READ, "agents/$name" to READ)
         name.endsWith(".tsv") -> listOf("apply/$name" to READ)
         name.endsWith(".so") -> listOf("bin/$name" to READ)
-        name.endsWith(".ko") -> listOf("kmod/$name" to READ)
+        // В APK имя с префиксом evo (общее правило ассетов), на устройстве модуль
+        // должен лежать под своим именем: em_insmod ищет kmod/<modname>.ko.
+        name.endsWith(".ko") -> listOf("kmod/${name.removePrefix("evo-")}" to READ)
         name == "evo-inject32" || name == "evo-inject64" -> listOf("bin/$name" to RUN)
         name == "evo-modeswitch" -> listOf("bin/$name" to RUN)
         name == "evo-modeswitch-config.bin" -> listOf("apply/$name" to READ)

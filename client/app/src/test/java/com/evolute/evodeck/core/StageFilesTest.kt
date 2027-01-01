@@ -279,6 +279,12 @@ class StageFilesTest {
         assertTrue(File("src/main/java/com/evolute/evodeck/core/DeviceDiag.kt").let { if (it.exists()) it else File("app", it.path) }.readText()
             .contains("echo '=== evodeck files'; cd \$DIR 2>/dev/null && sha256sum "))
     }
+
+    @Test
+    fun kernelModuleAssetIsStagedUnderModuleName() {
+        val item = StageFiles.plan(listOf("evo-ppp_async.ko")) { byteArrayOf(1) }.single()
+        assertEquals("kmod/ppp_async.ko", item.path)
+    }
 }
 
 /** Отдельный процесс, который взял замок и не отдаёт. */
