@@ -1384,7 +1384,7 @@ em_insmod() {
 em_load_stack() {
     [ "${USB_KNOWN:-0}" = "1" ] || return 1
     loaded=0
-    for name in cdc-wdm cdc_ncm huawei_cdc_ncm usbserial option ppp_async; do
+    for name in cdc-wdm cdc_ncm huawei_cdc_ncm usbserial usb_wwan option ppp_async; do
         em_insmod "$name"
         [ "$?" = "0" ] && loaded=1
     done

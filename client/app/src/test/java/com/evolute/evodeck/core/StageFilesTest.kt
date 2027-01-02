@@ -284,6 +284,10 @@ class StageFilesTest {
     fun kernelModuleAssetIsStagedUnderModuleName() {
         val item = StageFiles.plan(listOf("evo-ppp_async.ko")) { byteArrayOf(1) }.single()
         assertEquals("kmod/ppp_async.ko", item.path)
+        val wwan = StageFiles.plan(listOf("evo-usb_wwan.ko")) { byteArrayOf(1) }.single()
+        assertEquals("kmod/usb_wwan.ko", wwan.path)
+        val serial = StageFiles.plan(listOf("evo-usbserial.ko")) { byteArrayOf(1) }.single()
+        assertEquals("kmod/usbserial.ko", serial.path)
     }
 }
 

@@ -162,7 +162,7 @@ class ModemFixesScriptTest {
     @Test
     fun moduleStackUsesOwnModulesOnly() {
         val text = asset("evo-modem.sh").readText()
-        assertTrue(text.contains("for name in cdc-wdm cdc_ncm huawei_cdc_ncm usbserial option ppp_async"))
+        assertTrue(text.contains("for name in cdc-wdm cdc_ncm huawei_cdc_ncm usbserial usb_wwan option ppp_async"))
         assertFalse(text.contains("f515_rndis"))
         assertFalse(text.contains("usbserialmerged2"))
         assertFalse(text.contains("huawei-modeswitch"))
