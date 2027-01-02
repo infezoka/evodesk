@@ -34,7 +34,7 @@ PROBE_ADDR=${EVOMOD_PROBE_ADDR:-1.1.1.1}
 PROBE_URLS=${EVOMOD_PROBE_URLS:-https://ya.ru https://max.ru http://1.1.1.1}
 PING_IPS=${EVOMOD_PING_IPS:-1.1.1.1 8.8.8.8 223.5.5.5}
 PROBE_TIMEOUT=${EVOMOD_PROBE_TIMEOUT:-2}
-PROBE_BUDGET=${EVOMOD_PROBE_BUDGET:-5}
+PROBE_BUDGET=${EVOMOD_PROBE_BUDGET:-4}
 PING_TIMEOUT=${EVOMOD_PING_TIMEOUT:-2}
 CHECK_FAST=${EVOMOD_CHECK_FAST:-3}
 CHECK_SLOW=${EVOMOD_CHECK_SLOW:-15}
@@ -100,6 +100,7 @@ DIAL_RESET_DONE=0
 PROFILE_VID=
 PROFILE_PID=
 PROFILE_FAMILY=
+PROFILE_MATCH=
 PROFILE_AT_IF=
 PROFILE_PPP_IF=
 PROFILE_IGNORE_IF=
@@ -765,6 +766,7 @@ em_profile_reset() {
     PROFILE_VID=
     PROFILE_PID=
     PROFILE_FAMILY=
+    PROFILE_MATCH=
     PROFILE_AT_IF=
     PROFILE_PPP_IF=
     PROFILE_IGNORE_IF=
@@ -778,6 +780,7 @@ em_profile_lookup() {
     PROFILE_VID=$_pl_vid
     PROFILE_PID=$_pl_pid
     PROFILE_FAMILY=
+    PROFILE_MATCH=
     PROFILE_AT_IF=
     PROFILE_PPP_IF=
     PROFILE_IGNORE_IF=
@@ -797,6 +800,7 @@ em_profile_lookup() {
         [ "$p_vid" = "$_pl_vid" ] || continue
         if [ "$p_pid" = "$_pl_pid" ]; then
             PROFILE_FAMILY=$p_family
+            PROFILE_MATCH=exact
             PROFILE_AT_IF=$p_at
             PROFILE_PPP_IF=$p_ppp
             PROFILE_IGNORE_IF=$p_ignore
@@ -807,6 +811,7 @@ em_profile_lookup() {
         fi
         if [ "$p_pid" = "*" ] && [ "$_pl_matched" = "0" ]; then
             PROFILE_FAMILY=$p_family
+            PROFILE_MATCH=family
             PROFILE_AT_IF=$p_at
             PROFILE_PPP_IF=$p_ppp
             PROFILE_IGNORE_IF=$p_ignore
@@ -890,11 +895,13 @@ em_locate_at() {
     em_profile_lookup "${USB_VENDOR:-}" "${USB_PRODUCT:-}" || true
     _la_pref=
     _la_strict=0
-    if [ "$_la_mode" = "ppp" ] && [ -n "$PROFILE_PPP_IF" ]; then
-        _la_pref=$PROFILE_PPP_IF
-        _la_strict=1
-    elif [ "$_la_mode" = "ppp" ]; then
+    PPP_PORT=
+    if [ "$_la_mode" = "ppp" ]; then
         _la_pref=$PROFILE_AT_IF
+        [ -n "$_la_pref" ] || _la_pref=$PROFILE_PPP_IF
+        if [ -n "$PROFILE_PPP_IF" ]; then
+            PPP_PORT=$(em_tty_by_if "$PROFILE_PPP_IF" 2>/dev/null || true)
+        fi
     else
         _la_pref=$PROFILE_AT_IF
         [ -n "$_la_pref" ] || _la_pref=$PROFILE_PPP_IF
@@ -902,8 +909,8 @@ em_locate_at() {
     if [ -r "$PORT_CACHE" ]; then
         cached=$(cat "$PORT_CACHE" 2>/dev/null)
         _la_cif=$(em_tty_ifnum "$cached" 2>/dev/null || true)
-        if [ -c "$cached" ] && ! em_profile_if_ignored "$_la_cif" &&
-            { [ -z "${USB_NODE:-}" ] || em_dev_belongs_usb "$cached"; }; then
+        if [ -c "$cached" ] && [ -n "${USB_NODE:-}" ] && ! em_profile_if_ignored "$_la_cif" &&
+            em_dev_belongs_usb "$cached"; then
             if [ -z "$_la_pref" ] || [ "$_la_cif" = "$_la_pref" ]; then
                 if ! em_port_busy "$cached" && em_at_ready "$cached"; then
                     AT_PORT=$cached
@@ -1012,7 +1019,7 @@ em_diag_usb_maybe() {
 em_usb_phone_vid() {
     # Телефоны и устройства Android Auto не должны становиться модемом.
     case "${1:-}" in
-        05ac|18d1|04e8|2717|2a70|22b8|0bb4|1004|0fce) return 0 ;;
+        05ac|18d1|04e8|2717|2a70|22b8|0bb4|1004|0fce|2d95|22d9|2a45) return 0 ;;
     esac
     return 1
 }
@@ -1027,9 +1034,10 @@ em_at_signature_port() {
         _sg_real=$(readlink -f "/sys/class/tty/${_sg_dev##*/}/device" 2>/dev/null || true)
         [ -n "$_sg_real" ] || _sg_real=$(readlink -f "$_sg_dev" 2>/dev/null || true)
         case "$_sg_real" in "$_sg_node_real"|"$_sg_node_real"/*) ;; *) continue ;; esac
+        em_port_busy "$_sg_dev" && continue
         _sg_out=$(em_at_run "$_sg_dev" 1 'ATI' 'AT+CGMI' 'AT+CGMM' 2>/dev/null || true)
         case "$_sg_out" in *OK*|*Manufacturer*|*Model*|*Revision*) ;; *) continue ;; esac
-        if printf '%s' "$_sg_out" | tr 'a-z' 'A-Z' | grep -Eq 'HUAWEI|QUECTEL|ZTE|SIERRA|TELIT|SIMCOM|FIBOCOM|UBLOX|LONGCHEER|BROADMOBI|LINKTOP|MEIG|AIRPRIME|GOSUNCN|THALES|NEOWAY'; then
+        if printf '%s' "$_sg_out" | tr 'a-z' 'A-Z' | grep -Eq 'HUAWEI|QUALCOMM|QUECTEL|ZTE|SIERRA|TELIT|SIMCOM|FIBOCOM|UBLOX|LONGCHEER|BROADMOBI|LINKTOP|MEIG|AIRPRIME|GOSUNCN|THALES|NEOWAY'; then
             _sg_ok=0
             break
         fi
@@ -1088,17 +1096,19 @@ em_scan_usb() {
         [ "$dclass" = "09" ] && continue
         mass=0
         hint=0
+        cdc=0
         for intf in "$node":*; do
             [ -r "$intf/bInterfaceClass" ] || continue
             iclass=$(cat "$intf/bInterfaceClass" 2>/dev/null)
             case "$iclass" in
                 08) mass=1 ;;
-                02|0a|ff) hint=1 ;;
+                02|0a) hint=1; cdc=1 ;;
+                ff) hint=1 ;;
             esac
         done
         labels=$(cat "$node/product" "$node/manufacturer" 2>/dev/null | tr 'A-Z' 'a-z')
         case "$labels" in
-            *android*|*iphone*|*smartphone*|*"cell phone"*|*galaxy*|*pixel*) continue ;;
+            *android*|*iphone*|*smartphone*|*"cell phone"*|*phone*|*galaxy*|*pixel*|*redmi*|*poco*|*vivo*|*oppo*|*realme*|*oneplus*) continue ;;
         esac
         case "$labels" in
             *modem*|*wwan*|*lte*|*4g*|*3g*|*hilink*|*huawei*|*qualcomm*|*quectel*|*fibocom*|*sierra*|*telit*|*simcom*|*zte*|*mobile*|*connect*)
@@ -1106,13 +1116,28 @@ em_scan_usb() {
         esac
         em_profile_lookup "$vid" "$pid"
         _prof_rc=$?
-        if [ "$_prof_rc" = "0" ] && em_profile_device_ignored; then
-            USB_IGNORED=1
-            em_profile_reset
-            continue
+        if [ "$_prof_rc" = "0" ]; then
+            if em_profile_has_quirk qualcomm-firehose || em_profile_has_quirk qualcomm-sahara; then
+                em_profile_reset
+                continue
+            fi
+            if em_profile_device_ignored; then
+                USB_IGNORED=1
+                em_profile_reset
+                continue
+            fi
         fi
         known=0
-        [ "$_prof_rc" = "0" ] && known=1
+        if [ "$_prof_rc" = "0" ]; then
+            if [ "${PROFILE_MATCH:-}" = "exact" ]; then
+                known=1
+            elif [ "$cdc" = "1" ]; then
+                # Семейный wildcard (например, 19d2 * / 12d1 *) достаточен только
+                # при подтверждении интерфейсом CDC (сеть/данные): телефоны того же
+                # вендора с ADB/MTP так модемом не становятся.
+                known=1
+            fi
+        fi
         if [ "$known" = "0" ] && [ "$mass" = "1" ]; then
             _mskey=$(printf '%s:%s' "$vid" "$pid" | tr 'A-F' 'a-f')
             if em_modeswitch_data_dir >/dev/null 2>&1 && [ -r "$MODESWITCH_DIR/$_mskey" ]; then
@@ -1173,7 +1198,7 @@ em_scan_net() {
 em_dev_belongs_usb() {
     _dev=$1
     _node=${USB_NODE:-}
-    [ -n "$_node" ] || return 0
+    [ -n "$_node" ] || return 1
     _node=$(readlink -f "$_node" 2>/dev/null || printf '%s' "$_node")
     _name=${_dev##*/}
     _real=$(readlink -f "/sys/class/tty/$_name/device" 2>/dev/null || true)
@@ -1491,7 +1516,9 @@ em_wait_modem_boot() {
 }
 
 em_switch_target_ready() {
-    em_refresh_usb_interfaces "${_sw_node:-}" || return 1
+    if ! em_refresh_usb_interfaces "${_sw_node:-}"; then
+        em_refresh_usb_interfaces || return 1
+    fi
     if [ -n "$NET_NAME" ] || [ -n "$WDM_NODE" ]; then return 0; fi
     if [ "$USB_MASS" = "0" ] && [ "${USB_VENDOR:-}:${USB_PRODUCT:-}" != "${_sw_vid:-}:${_sw_pid:-}" ]; then
         for _sw_intf in "$USB_NODE":*; do
@@ -1630,15 +1657,20 @@ em_http_redirect_trusted() {
 em_http_target_ok() {
     _ht_if=$1
     _ht_url=$2
+    _ht_to=${3:-$PROBE_TIMEOUT}
     [ "${stop_flag:-0}" = "1" ] && return 1
     command -v curl >/dev/null 2>&1 || return 1
-    _ht_line=$(curl -sS -I -o /dev/null --max-time "$PROBE_TIMEOUT" --interface "$_ht_if" \
+    _ht_line=$(curl -sS -I -o /dev/null --max-time "$_ht_to" --interface "$_ht_if" \
         -w '%{http_code} %{redirect_url}' "$_ht_url" 2>/dev/null | tail -n 1 || true)
     code=${_ht_line%% *}
     redir=${_ht_line#* }
     case "$code" in
-        200|204|401|403) return 0 ;;
-        301|302|307|308)
+        200|204|401|403)
+            # Для http-цели открытый 200 легко отдаёт captive portal; принимаем
+            # только https (TLS) либо перенаправление на доверенный https-хост.
+            case "$_ht_url" in https://*) return 0 ;; esac
+            return 1 ;;
+        300|301|302|303|307|308)
             [ -n "$redir" ] || return 1
             if em_http_redirect_local "$redir"; then return 1; fi
             if em_http_redirect_trusted "$redir"; then return 0; fi
@@ -1655,12 +1687,18 @@ em_internet_ok() {
         _io_start=$(date +%s 2>/dev/null || echo 0)
         for _io_url in $PROBE_URLS; do
             [ "${stop_flag:-0}" = "1" ] && return 1
-            _io_now=$(date +%s 2>/dev/null || echo 0)
-            if [ "$_io_start" -gt 0 ] && [ "$_io_now" -gt 0 ] && \
-                [ $((_io_now - _io_start)) -ge "$PROBE_BUDGET" ]; then
-                break
+            if [ -n "${ST_IFACE:-}" ] && ! em_active_present; then return 1; fi
+            _io_rem=$PROBE_TIMEOUT
+            if [ "$_io_start" -gt 0 ]; then
+                _io_now=$(date +%s 2>/dev/null || echo 0)
+                if [ "$_io_now" -gt 0 ]; then
+                    _io_left=$(( PROBE_BUDGET - (_io_now - _io_start) ))
+                    [ "$_io_left" -le 0 ] && break
+                    [ "$_io_left" -lt "$_io_rem" ] && _io_rem=$_io_left
+                fi
             fi
-            if em_http_target_ok "$iface" "$_io_url"; then return 0; fi
+            [ "$_io_rem" -lt 1 ] && _io_rem=1
+            if em_http_target_ok "$iface" "$_io_url" "$_io_rem"; then return 0; fi
         done
         return 1
     fi
@@ -1818,15 +1856,31 @@ em_link_route_drop() {
 }
 
 em_wifi_working() {
+    _ww_start=$(date +%s 2>/dev/null || echo 0)
+    _ww_urls=$PROBE_URLS
+    _ww_to=$PROBE_TIMEOUT
+    set -- $PROBE_URLS
+    PROBE_URLS=${1:-$EVOMOD_PROBE_ADDR}
+    PROBE_TIMEOUT=1
     for entry in /sys/class/net/wlan* /sys/class/net/eth*; do
+        if [ "$_ww_start" -gt 0 ]; then
+            _ww_now=$(date +%s 2>/dev/null || echo 0)
+            if [ "$_ww_now" -gt 0 ] && [ $((_ww_now - _ww_start)) -ge 2 ]; then break; fi
+        fi
         [ -d "$entry" ] || continue
         cand=${entry##*/}
         [ "$cand" = "${ACTIVE_IF:-}" ] && continue
         case "$cand" in lo|vlan*|sit*|dummy*|tun*|rmnet*|p2p*|ifb*) continue ;; esac
         addr=$(em_ip_of "$cand")
         [ -n "$addr" ] || continue
-        if em_internet_ok "$cand"; then return 0; fi
+        if em_internet_ok "$cand"; then
+            PROBE_URLS=$_ww_urls
+            PROBE_TIMEOUT=$_ww_to
+            return 0
+        fi
     done
+    PROBE_URLS=$_ww_urls
+    PROBE_TIMEOUT=$_ww_to
     return 1
 }
 
@@ -2021,23 +2075,29 @@ em_int_value() {
 em_rsrp_bars() {
     case "${1:-}" in ''|*[!0-9-]*) return 1 ;; esac
     awk -v v="$1" 'BEGIN {
+        if (v !~ /^-?[0-9]+$/) exit 1
+        v += 0
+        if (v > 0 || v < -160) exit 1
         if (v >= -80) print 5; else if (v >= -90) print 4; else if (v >= -100) print 3;
         else if (v >= -110) print 2; else if (v >= -120) print 1; else print 0
-    }'
+    }' || return 1
 }
 
 em_rssi_bars() {
     case "${1:-}" in ''|*[!0-9-]*) return 1 ;; esac
     awk -v v="$1" 'BEGIN {
+        if (v !~ /^-?[0-9]+$/) exit 1
+        v += 0
+        if (v > 0 || v < -120) exit 1
         if (v >= -65) print 5; else if (v >= -75) print 4; else if (v >= -85) print 3;
         else if (v >= -95) print 2; else if (v >= -105) print 1; else print 0
-    }'
+    }' || return 1
 }
 
 em_zte_web_signal() {
     _zs_gw=$1
     [ -n "$_zs_gw" ] || return 0
-    [ "${USB_VENDOR:-}" = "19d2" ] && [ "${USB_PRODUCT:-}" = "1405" ] || return 0
+    [ "${USB_VENDOR:-}" = "19d2" ] || [ "${PROFILE_FAMILY:-}" = "zte" ] || return 0
     _zs_if=${ACTIVE_IF:-${ST_IFACE:-}}
     [ -n "$_zs_if" ] || return 0
     _zs=
@@ -2065,7 +2125,7 @@ em_zte_web_signal() {
     _zs_ntu=$(printf '%s' "$_zs_nt" | tr 'a-z' 'A-Z')
     case "$_zs_ntu" in
         '') ;;
-        *"NO SERVICE"*) ST_REG=0 ;;
+        *"NO SERVICE"*) ST_REG=0; ST_TYPE=; ST_OPER=; ST_BARS=0 ;;
         *5G*|*NR*) ST_TYPE=5G; ST_REG=1 ;;
         *LTE*|*4G*) ST_TYPE=LTE; ST_REG=1 ;;
         *3G*|*UMTS*|*WCDMA*|*HSDPA*|*HSPA*) ST_TYPE=3G; ST_REG=1 ;;
@@ -2082,9 +2142,9 @@ em_web_signal() {
     gw=$1
     bars=$ST_BARS
     kind=$ST_TYPE
-    _ws_hilink=1
-    case "${USB_VENDOR:-}" in 19d2) _ws_hilink=0 ;; esac
-    [ "${PROFILE_FAMILY:-}" = "zte" ] && _ws_hilink=0
+    _ws_hilink=0
+    case "${USB_VENDOR:-}" in 12d1) _ws_hilink=1 ;; esac
+    [ "${PROFILE_FAMILY:-}" = "huawei" ] && _ws_hilink=1
     if [ "$_ws_hilink" = "1" ] && [ -n "$gw" ] && command -v curl >/dev/null 2>&1; then
         body=$(curl -sS --max-time 2 "http://$gw/api/device/signal" 2>/dev/null || true)
         case "$body" in
@@ -2111,6 +2171,10 @@ em_web_signal() {
 
 em_web_hilink_info() {
     gw=$1
+    _wh_hilink=0
+    case "${USB_VENDOR:-}" in 12d1) _wh_hilink=1 ;; esac
+    [ "${PROFILE_FAMILY:-}" = "huawei" ] && _wh_hilink=1
+    [ "$_wh_hilink" = "1" ] || return 0
     command -v curl >/dev/null 2>&1 || return 0
     xml=$(curl -s --max-time 3 "http://$gw/api/device/information" 2>/dev/null || true)
     [ -n "$xml" ] || return 0
@@ -2580,7 +2644,8 @@ em_up_ppp() {
     fi
     dns_hint=$ctx_reply
     em_unlock
-    if em_port_busy "$AT_PORT"; then
+    _ppp_dev=${PPP_PORT:-$AT_PORT}
+    if em_port_busy "$_ppp_dev"; then
         em_stop_pppd
         sleep 1
     fi
@@ -2602,8 +2667,8 @@ em_up_ppp() {
         chmod 600 "$PPP_OPTS" 2>/dev/null || true
     )
     EVODECK_APN="$CFG_APN" EVODECK_DIALED="$CFG_DIAL" \
-        setsid pppd file "$PPP_OPTS" "$AT_PORT" 115200 </dev/null >/dev/null 2>&1 &
-    note "pppd запущен на $AT_PORT"
+        setsid pppd file "$PPP_OPTS" "$_ppp_dev" 115200 </dev/null >/dev/null 2>&1 &
+    note "pppd запущен на $_ppp_dev"
     if ! em_ppp_await_ip; then
         em_stop_pppd
         rm -f "$PPP_OPTS" 2>/dev/null || true
@@ -2829,12 +2894,50 @@ em_qmi_up() {
     return 1
 }
 
+em_at_signal_probe() {
+    _as_skip=${1:-}
+    _as_done=1
+    if em_lock; then
+        _as_try=0
+        for _as_cand in "${ST_ATPORT:-}" /dev/ttyUSB0 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyACM0 /dev/ttyACM1; do
+            [ -n "$_as_cand" ] || continue
+            [ -c "$_as_cand" ] || continue
+            [ "$_as_cand" = "$_as_skip" ] && continue
+            em_dev_belongs_usb "$_as_cand" || continue
+            em_port_busy "$_as_cand" && continue
+            em_at_ready "$_as_cand" || continue
+            _as_try=$((_as_try + 1))
+            [ "$_as_try" -gt 2 ] && break
+            _as_out=$(em_at_run "$_as_cand" 1 'AT+CSQ' 'AT+COPS?' 2>/dev/null || true)
+            _as_val=$(printf '%s\n' "$_as_out" | awk -F'[:,]' '/^\+CSQ:/ {gsub(/ /, "", $2); print $2; exit}')
+            case "$_as_val" in
+                ''|*[!0-9]*) ;;
+                *)
+                    if [ "$_as_val" -le 31 ] 2>/dev/null; then ST_BARS=$(em_csq_bars "$_as_val"); fi ;;
+            esac
+            _as_act=$(printf '%s\n' "$_as_out" | awk -F',' '/^\+COPS:/ {v=$4; gsub(/[^0-9]/, "", v); print v; exit}')
+            _as_type=$(em_net_kind_act "$_as_act")
+            [ -n "$_as_type" ] && ST_TYPE=$_as_type
+            _as_op=$(printf '%s\n' "$_as_out" | awk -F'"' '/^\+COPS:/ {print $2; exit}')
+            [ -n "$_as_op" ] && ST_OPER=$_as_op
+            _as_done=0
+            break
+        done
+        em_unlock
+    fi
+    return $_as_done
+}
+
 em_signal_refresh() {
     case "$ACTIVE_MODE" in
-        net) em_web_signal "$ST_GW" ;;
+        net)
+            em_web_signal "$ST_GW"
+            if [ "${ST_BARS:-0}" = "0" ] || [ -z "${ST_TYPE:-}" ]; then
+                em_at_signal_probe "${ST_ATPORT:-}" || true
+            fi ;;
         mbim)
             if [ -n "$WDM_NODE" ] && command -v mbimcli >/dev/null 2>&1; then
-                out=$(timeout 10 mbimcli -d "$WDM_NODE" --signal-query 2>&1 || true)
+                out=$(timeout 3 mbimcli -d "$WDM_NODE" --signal-query 2>&1 || true)
                 rssi=$(em_int_value "$(printf '%s\n' "$out" | awk -F: '/RSSI/ {print $2; exit}')")
                 case "$rssi" in
                     ''|*[!0-9-]*) ;;
@@ -2843,7 +2946,7 @@ em_signal_refresh() {
             fi ;;
         qmi)
             if [ -n "$WDM_NODE" ] && command -v qmicli >/dev/null 2>&1; then
-                out=$(timeout 10 qmicli -d "$WDM_NODE" --nas-get-signal-info 2>&1 || true)
+                out=$(timeout 3 qmicli -d "$WDM_NODE" --nas-get-signal-info 2>&1 || true)
                 rssi=$(em_int_value "$(printf '%s\n' "$out" | awk -F: '/RSSI/ {print $2; exit}')")
                 case "$rssi" in
                     ''|*[!0-9-]*) ;;
@@ -2852,24 +2955,21 @@ em_signal_refresh() {
             fi ;;
         ppp)
             if em_pppd_alive; then
-                if em_lock; then
-                    for candidate in /dev/ttyUSB0 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyACM0 /dev/ttyACM1 /dev/ttyACM2 /dev/ttyACM3; do
-                        [ -c "$candidate" ] || continue
-                        [ "$candidate" = "${ST_ATPORT:-}" ] && continue
-                        if em_at_ready "$candidate"; then
-                            csq=$(em_at_run "$candidate" 1 'AT+CSQ' 2>/dev/null || true)
-                            val=$(printf '%s\n' "$csq" | awk -F'[:,]' '/^\+CSQ:/ {gsub(/ /, "", $2); print $2; exit}')
-                            ST_BARS=$(em_csq_bars "$val")
-                            break
-                        fi
-                    done
-                    em_unlock
-                fi
+                em_at_signal_probe "${ST_ATPORT:-}" || true
             fi ;;
     esac
 }
 
 # --- SMS/USSD --------------------------------------------------------------------------
+
+em_use_hilink_web() {
+    # Huawei HiLink web API (SesTokInfo, /api/sms, /api/ussd) есть не у всех
+    # net-модемов: у ZTE он отсутствует, там остаётся AT-путь.
+    case "${ST_MODE:-}" in net) ;; *) return 1 ;; esac
+    [ "${PROFILE_FAMILY:-}" = "zte" ] && return 1
+    case "${USB_VENDOR:-}" in 19d2) return 1 ;; esac
+    return 0
+}
 
 em_web_gateway() {
     if [ -n "${ACTIVE_GW:-}" ]; then printf '%s' "$ACTIVE_GW"; return 0; fi
@@ -3131,6 +3231,31 @@ em_pause_watch() {
     done
 }
 
+em_connected_wait() {
+    _cw_now=$(date +%s 2>/dev/null || echo 0)
+    if [ "${fails:-0}" -gt 0 ] || [ "$_cw_now" -lt "${fast_until:-0}" ]; then
+        printf '%s' "$CHECK_FAST"
+    else
+        printf '%s' "$CHECK_SLOW"
+    fi
+}
+
+em_drop_active_state() {
+    # Сначала публикуем «поиск», затем чистим сеть (долгие вызовы не держат
+    # в состоянии устаревшее «подключено»).
+    _da_wdm=${WDM_NODE:-}
+    _da_qmi=${QMI_NET:-}
+    state_clear
+    ST_STAGE=search
+    ST_BAD=
+    state_store
+    WDM_NODE=$_da_wdm
+    QMI_NET=$_da_qmi
+    em_net_down
+    state_clear
+    ST_STAGE=search
+}
+
 em_daemon() {
     stop_flag=0
     mkdir -p /dev/evodeck 2>/dev/null
@@ -3194,23 +3319,27 @@ em_daemon() {
         ST_ENABLED=1
         now=$(date +%s 2>/dev/null || echo 0)
         if [ "$pause_until" -gt "$now" ]; then
-            if [ -n "$ST_IFACE" ] && ! em_active_present; then
-                em_net_down
+            if [ -n "${ST_IFACE:-}" ]; then
+                if ! em_active_present; then
+                    em_drop_active_state
+                    fails=0
+                    fast_until=0
+                    pause_until=0
+                    pause_wait_plug=0
+                    state_store
+                    continue
+                fi
+            elif em_modem_poll; then
+                if [ "${pause_wait_plug:-0}" = "1" ]; then
+                    pause_until=0
+                    pause_wait_plug=0
+                    continue
+                fi
+            elif [ "${ST_PRESENT:-0}" != "0" ] || [ "${ST_STAGE:-}" != "search" ]; then
                 state_clear
-                fails=0
-                fast_until=0
-                pause_until=0
-                pause_wait_plug=0
                 ST_STAGE=search
-                state_store
-                continue
             fi
             state_store
-            if [ "${pause_wait_plug:-0}" = "1" ] && em_modem_poll; then
-                pause_until=0
-                pause_wait_plug=0
-                continue
-            fi
             em_pause 1
             continue
         fi
@@ -3219,22 +3348,24 @@ em_daemon() {
                 note "интерфейс пропал: $ST_IFACE"
                 LAST_MODEM_KEY=
                 rm -f "$PRIV_DIR/modem.usbsnap-key" 2>/dev/null || true
-                em_net_down
-                state_clear
+                em_drop_active_state
                 fails=0
                 fast_until=0
-                em_try_bring || true
+                if em_try_bring; then
+                    fast_until=$(( $(date +%s 2>/dev/null || echo 0) + FAST_WINDOW ))
+                fi
             else
                 em_signal_refresh
                 if ! em_active_present; then
                     note "интерфейс пропал: $ST_IFACE"
                     LAST_MODEM_KEY=
                     rm -f "$PRIV_DIR/modem.usbsnap-key" 2>/dev/null || true
-                    em_net_down
-                    state_clear
+                    em_drop_active_state
                     fails=0
                     fast_until=0
-                    em_try_bring || true
+                    if em_try_bring; then
+                        fast_until=$(( $(date +%s 2>/dev/null || echo 0) + FAST_WINDOW ))
+                    fi
                 elif em_internet_ok "$ST_IFACE"; then
                     fails=0
                     em_apply_priority
@@ -3245,8 +3376,9 @@ em_daemon() {
                         note "связь потеряна на $ST_IFACE"
                         LAST_MODEM_KEY=
                         rm -f "$PRIV_DIR/modem.usbsnap-key" 2>/dev/null || true
-                        em_net_down
-                        state_clear
+                        em_drop_active_state
+                        ST_STAGE=search
+                        state_store
                         fails=0
                         fast_until=0
                     fi
@@ -3322,12 +3454,7 @@ em_daemon() {
         fi
         state_store
         if [ -n "$ST_IFACE" ] && [ -n "$ST_ADDR" ]; then
-            _wait_now=$(date +%s 2>/dev/null || echo 0)
-            if [ "${fails:-0}" -gt 0 ] || [ "$_wait_now" -lt "${fast_until:-0}" ]; then
-                em_pause_watch "$CHECK_FAST"
-            else
-                em_pause_watch "$CHECK_SLOW"
-            fi
+            em_pause_watch "$(em_connected_wait)"
         else
             em_pause 2
         fi
@@ -3525,7 +3652,7 @@ case "$CMD" in
         cfg_load
         [ "$CFG_ENABLED" = "1" ] || { echo "MODEM_ERR disabled"; exit 1; }
         em_modem_poll || { echo "MODEM_ERR no-modem"; exit 1; }
-        if [ "$ST_MODE" = "net" ] || [ "$CFG_KIND" = "net" ] || [ "$CFG_KIND" = "ncm" ] || [ "$CFG_KIND" = "rndis" ]; then
+        if em_use_hilink_web; then
             em_web_sms_inbox || { echo "MODEM_ERR inbox-failed"; exit 1; }
         else
             em_sms_read || { echo "MODEM_ERR inbox-failed"; exit 1; }
@@ -3538,7 +3665,7 @@ case "$CMD" in
         cfg_load
         [ "$CFG_ENABLED" = "1" ] || { echo "MODEM_ERR disabled"; exit 1; }
         em_modem_poll || { echo "MODEM_ERR no-modem"; exit 1; }
-        if [ "$ST_MODE" = "net" ] || [ "$CFG_KIND" = "net" ] || [ "$CFG_KIND" = "ncm" ] || [ "$CFG_KIND" = "rndis" ]; then
+        if em_use_hilink_web; then
             if [ -n "$packed" ] && command -v base64 >/dev/null 2>&1; then
                 text=$(printf '%s' "$packed" | base64 -d 2>/dev/null || true)
             else
@@ -3555,7 +3682,7 @@ case "$CMD" in
         cfg_load
         [ "$CFG_ENABLED" = "1" ] || { echo "MODEM_ERR disabled"; exit 1; }
         em_modem_poll || { echo "MODEM_ERR no-modem"; exit 1; }
-        if [ "$ST_MODE" = "net" ] || [ "$CFG_KIND" = "net" ] || [ "$CFG_KIND" = "ncm" ] || [ "$CFG_KIND" = "rndis" ]; then
+        if em_use_hilink_web; then
             if [ -n "$packed" ] && command -v base64 >/dev/null 2>&1; then
                 text=$(printf '%s' "$packed" | base64 -d 2>/dev/null || true)
             else

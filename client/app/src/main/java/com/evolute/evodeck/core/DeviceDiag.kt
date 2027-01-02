@@ -643,7 +643,7 @@ object DeviceDiag {
             "echo '=== install config'; grep -ohE '\"(installEnabled|adbEnabled)\"[^,}]*' " +
             "/vendor/etc/data/install_config.json /vendor/etc/data/ts_install_config.json 2>&1; " +
             "echo '=== evo.dex'; echo \"evo.dex size=\$(wc -c < $DIR/evo.dex 2>/dev/null) marker=\$(cut -c1-80 $DIR/evo.dex.version 2>/dev/null)\"; " +
-            "echo '=== evodeck files'; cd $DIR 2>/dev/null && sha256sum evo.dex evo.dex.version apply/* bin/* agents/* 2>/dev/null | " +
+            "echo '=== evodeck files'; cd $DIR 2>/dev/null && sha256sum evo.dex evo.dex.version apply/* bin/* agents/* kmod/* 2>/dev/null | " +
             "awk '{print substr(\$1,1,12), \$2}'; " +
             // Штатный адаптер сам пишет, какой ID стоит за его ключом. Только ключ и ID, без значений.
             "echo '=== adapter ids'; timeout -s KILL ${STEP_S - 1} logcat -d -b main -b system 2>/dev/null | " +

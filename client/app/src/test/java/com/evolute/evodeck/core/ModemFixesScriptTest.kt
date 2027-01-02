@@ -10,7 +10,7 @@ import java.io.File
 
 /**
  * Проверки правок PR #8 в `evo-modem.sh`: выбор модема (не телефон), цели проверки
- * интернета, сигнал ZTE и расписание проверок.
+ * интернета, сигнал ZTE, расписание проверок и обнаружение пропажи.
  */
 class ModemFixesScriptTest {
 
@@ -28,8 +28,11 @@ class ModemFixesScriptTest {
             .replace("/data/local/tmp/evodeck", "$root/base")
             .replace("/sys/bus/usb/devices", "$root/sysusb")
             .replace("/sys/class/net", "$root/sysnet")
+            .replace("/sys/class/tty", "$root/sysclasstty")
+            .replace("/sys/module", "$root/sysmodule")
             .replace("/dev/ttyUSB", "$root/devttyUSB")
             .replace("/dev/ttyACM", "$root/devttyACM")
+            .replace("/dev/cdc-wdm", "$root/devcdcwdm")
 
     private fun script(): File {
         val dir = File(tmp.root, "base/apply").apply { mkdirs() }
@@ -58,23 +61,37 @@ class ModemFixesScriptTest {
         File(intf, "bInterfaceClass").writeText(ifaceClass)
     }
 
+    private fun fakeCurl(name: String, body: String): Pair<File, File> {
+        val bin = File(tmp.root, name).apply { mkdirs() }
+        val log = File(tmp.root, "$name.log")
+        val curl = File(bin, "curl")
+        curl.writeText("#!/bin/sh\nprintf '%s\\n' \"\$*\" >> '$log'\n$body\n")
+        curl.setExecutable(true)
+        return bin to log
+    }
+
     @Test
     fun phoneVidsAreRejectedAndModemVidsAreNot() {
         val r = eval(
             "em_usb_phone_vid 05ac; echo apple=\$?; em_usb_phone_vid 18d1; echo google=\$?; " +
-                "em_usb_phone_vid 19d2; echo zte=\$?"
+                "em_usb_phone_vid 2d95; echo vivo=\$?; em_usb_phone_vid 19d2; echo zte=\$?"
         )
         assertEquals(r.out, 0, r.code)
         assertTrue(r.out, r.out.contains("apple=0"))
         assertTrue(r.out, r.out.contains("google=0"))
+        assertTrue(r.out, r.out.contains("vivo=0"))
         assertTrue(r.out, r.out.contains("zte=1"))
     }
 
     @Test
-    fun signalBarsUseRsrpAndRssiThresholds() {
+    fun signalBarsUseRsrpAndRssiThresholdsAndRejectGarbage() {
         val r = eval(
             "em_rsrp_bars -75; em_rsrp_bars -108; em_rsrp_bars -125; " +
-                "em_rssi_bars -60; em_rssi_bars -100; em_rssi_bars -108; em_rsrp_bars '' || echo bad"
+                "em_rssi_bars -60; em_rssi_bars -100; em_rssi_bars -108; " +
+                "em_rsrp_bars '' || echo bad; " +
+                "em_rsrp_bars '-' || echo dash; " +
+                "em_rsrp_bars '99' || echo nine; " +
+                "em_rssi_bars '--' || echo ddash"
         )
         assertEquals(r.out, 0, r.code)
         val lines = r.out.trim().lines()
@@ -85,25 +102,24 @@ class ModemFixesScriptTest {
         assertEquals("1", lines[4])
         assertEquals("0", lines[5])
         assertEquals("bad", lines[6])
+        assertEquals("dash", lines[7])
+        assertEquals("nine", lines[8])
+        assertEquals("ddash", lines[9])
     }
 
     @Test
     fun internetProbeShortCircuitsAndRejectsUntrustedRedirect() {
-        val bin = File(tmp.root, "fakebin").apply { mkdirs() }
-        val log = File(tmp.root, "curl.log")
-        val curl = File(bin, "curl")
-        curl.writeText(
-            "#!/bin/sh\n" +
-                "printf '%s\\n' \"\$*\" >> '$log'\n" +
-                "for a in \"\$@\"; do case \"\$a\" in https://*) url=\"\$a\" ;; esac; done\n" +
+        val (bin, log) = fakeCurl(
+            "fakebin",
+            "for a in \"\$@\"; do case \"\$a\" in https://*) url=\"\$a\" ;; esac; done\n" +
                 "case \"\$FAKE_MODE:\$url\" in\n" +
                 "  first:*ya.ru*) printf '200 \\n' ;;\n" +
-                "  second:*ya.ru*) printf '200 \\n' ;;\n" +
                 "  redirect:*ya.ru*) printf '302 http://portal.evil.example/login\\n' ;;\n" +
+                "  see:*ya.ru*) printf '303 https://max.ru/\\n' ;;\n" +
+                "  portal:*ya.ru*) printf '200 \\n' ;;\n" +
                 "  *) printf '000 \\n' ;;\n" +
-                "esac\n"
+                "esac"
         )
-        curl.setExecutable(true)
 
         val r1 = eval("PATH='$bin':\$PATH FAKE_MODE=first em_internet_ok eth0")
         assertEquals(r1.out, 0, r1.code)
@@ -120,14 +136,45 @@ class ModemFixesScriptTest {
         val r3 = eval("PATH='$bin':\$PATH FAKE_MODE=redirect em_internet_ok eth0")
         assertEquals("редирект на чужой хост не успех", 1, r3.code)
         assertTrue(log.readLines().any { it.contains("max.ru") })
-        assertFalse("редирект не принимается за успех", r3.out.contains("200"))
+
+        log.writeText("")
+        val r4 = eval("PATH='$bin':\$PATH FAKE_MODE=see em_internet_ok eth0")
+        assertEquals("303 на доверенный хост — успех", 0, r4.code)
+        assertEquals("short-circuit на 303", 1, log.readLines().size)
     }
 
     @Test
-    fun scanPrefersKnownModemOverPhoneRegardlessOfOrder() {
-        usbDevice("1-1", "18d1", "0002", "ff", "Pixel Phone")
-        usbDevice("1-2", "19d2", "1405", "02", "ZXIC Mobile Boardband")
-        usbDevice("1-3", "ffff", "1234", "ff", "Some Widget")
+    fun internetProbeFallsBackToPingWithoutCurl() {
+        val bin = File(tmp.root, "pingbin").apply { mkdirs() }
+        val log = File(tmp.root, "ping.log")
+        val ping = File(bin, "ping")
+        ping.writeText("#!/bin/sh\nprintf '%s\\n' \"\$*\" >> '$log'\nexit 0\n")
+        ping.setExecutable(true)
+        val r = eval("PATH='$bin' em_internet_ok eth0")
+        assertEquals(r.out, 0, r.code)
+        val calls = log.readLines()
+        assertEquals("остановка на первом успешном ping", 1, calls.size)
+        assertTrue(calls[0].contains("1.1.1.1"))
+    }
+
+    @Test
+    fun httpTargetTwoHundredWithoutTlsIsRejected() {
+        val (bin, _) = fakeCurl("fakebin200", "printf '200 \\n'")
+        val r = eval("PATH='$bin':\$PATH em_http_target_ok eth0 http://1.1.1.1")
+        assertEquals("http 200 без редиректа — не успех (captive portal)", 1, r.code)
+        val r2 = eval(
+            "PATH='$bin':\$PATH em_http_target_ok eth0 http://1.1.1.1; echo rc=\$?; " +
+                "PATH='$bin':\$PATH em_http_target_ok eth0 https://ya.ru; echo rc2=\$?"
+        )
+        assertTrue(r2.out.contains("rc=1"))
+        assertTrue(r2.out.contains("rc2=0"))
+    }
+
+    @Test
+    fun scanPrefersKnownModemOverPhoneAndUnknownRegardlessOfOrder() {
+        usbDevice("1-1", "ffff", "1234", "ff", "Some Widget")
+        usbDevice("1-2", "18d1", "0002", "ff", "Pixel Phone")
+        usbDevice("1-3", "19d2", "1405", "02", "ZXIC Mobile Boardband")
         val r = eval("em_scan_usb; echo rc=\$? known=\$USB_KNOWN vid=\$USB_VENDOR pid=\$USB_PRODUCT")
         assertEquals(r.out, 0, r.code)
         assertTrue(r.out, r.out.contains("rc=0 known=1 vid=19d2 pid=1405"))
@@ -151,18 +198,61 @@ class ModemFixesScriptTest {
     }
 
     @Test
-    fun serialBindingIsForbiddenForUnknownDevice() {
-        val r = eval(
-            "USB_KNOWN=0; USB_VENDOR=19d2; USB_PRODUCT=1405; em_bind_serial_driver; echo rc=\$?"
-        )
+    fun scanFamilyWildcardDoesNotMakePhoneAModem() {
+        usbDevice("1-1", "12d1", "107e", "ff", "HUAWEI P30 Pro")
+        usbDevice("1-2", "19d2", "8001", "ff", "ZTE Blade")
+        val r = eval("em_scan_usb; echo rc=\$? known=\$USB_KNOWN vid=\$USB_VENDOR")
         assertEquals(r.out, 0, r.code)
-        assertTrue(r.out, r.out.contains("rc=1"))
+        assertTrue(r.out, r.out.contains("rc=1 known=0 vid="))
     }
 
     @Test
-    fun moduleStackUsesOwnModulesOnly() {
+    fun scanFamilyModemStillWorksForKnownZteFamily() {
+        usbDevice("1-1", "19d2", "1405", "02", "ZXIC Mobile Boardband")
+        val r = eval("em_scan_usb; echo rc=\$? known=\$USB_KNOWN vid=\$USB_VENDOR pid=\$USB_PRODUCT")
+        assertEquals(r.out, 0, r.code)
+        assertTrue(r.out, r.out.contains("rc=0 known=1 vid=19d2 pid=1405"))
+    }
+
+    @Test
+    fun scanSkipsQualcommFirehoseLoaderDevices() {
+        usbDevice("1-1", "2c7c", "0123", "ff", "Qualcomm HS-USB QDLoader 9008")
+        val r = eval("em_scan_usb; echo rc=\$? known=\$USB_KNOWN vid=\$USB_VENDOR")
+        assertEquals(r.out, 0, r.code)
+        assertTrue(r.out, r.out.contains("rc=1 known=0 vid="))
+    }
+
+    @Test
+    fun serialBindingIsForbiddenForUnknownDeviceAndPhones() {
+        val r = eval(
+            "USB_KNOWN=0; USB_VENDOR=19d2; USB_PRODUCT=1405; em_bind_serial_driver; echo a=\$?; " +
+                "USB_KNOWN=1; USB_VENDOR=05ac; USB_PRODUCT=1234; em_bind_serial_driver; echo b=\$?; " +
+                "USB_KNOWN=1; USB_VENDOR=18d1; USB_PRODUCT=0002; em_bind_serial_driver; echo c=\$?; " +
+                "em_dev_belongs_usb /dev/ttyUSB0; echo d=\$?"
+        )
+        assertEquals(r.out, 0, r.code)
+        assertTrue(r.out, r.out.contains("a=1"))
+        assertTrue(r.out, r.out.contains("b=1"))
+        assertTrue(r.out, r.out.contains("c=1"))
+        assertTrue("пустой USB_NODE — не свой порт: ${r.out}", r.out.contains("d=1"))
+    }
+
+    @Test
+    fun moduleStackLoadsOwnModulesOnlyInOrder() {
+        val r = eval(
+            "log='$root/ins.log'; : > \"\$log\"; " +
+                "em_insmod() { printf '%s\\n' \"\$1\" >> \"\$log\"; return 0; }; " +
+                "USB_KNOWN=0; em_load_stack; echo no=\$?; " +
+                "USB_KNOWN=1; em_load_stack; echo yes=\$?"
+        )
+        assertEquals(r.out, 0, r.code)
+        assertTrue(r.out, r.out.contains("no=1"))
+        assertTrue(r.out, r.out.contains("yes=0"))
+        assertEquals(
+            listOf("cdc-wdm", "cdc_ncm", "huawei_cdc_ncm", "usbserial", "usb_wwan", "option", "ppp_async"),
+            File(tmp.root, "ins.log").readLines()
+        )
         val text = asset("evo-modem.sh").readText()
-        assertTrue(text.contains("for name in cdc-wdm cdc_ncm huawei_cdc_ncm usbserial usb_wwan option ppp_async"))
         assertFalse(text.contains("f515_rndis"))
         assertFalse(text.contains("usbserialmerged2"))
         assertFalse(text.contains("huawei-modeswitch"))
@@ -171,7 +261,7 @@ class ModemFixesScriptTest {
     @Test
     fun zteSignalKeepsValidValuesOnEmptyResponse() {
         val r = eval(
-            "USB_VENDOR=19d2; USB_PRODUCT=1405; ACTIVE_IF=eth0; " +
+            "USB_VENDOR=19d2; USB_PRODUCT=1405; PROFOM=F; PROFILE_FAMILY=zte; ACTIVE_IF=eth0; " +
                 "ST_BARS=3; ST_TYPE=LTE; ST_REG=1; ST_OPER=T2; " +
                 "em_zte_web_get() { printf '%s' \"\$FAKE\"; }; " +
                 "FAKE='{}' em_zte_web_signal 192.168.0.1; " +
@@ -187,16 +277,24 @@ class ModemFixesScriptTest {
         assertTrue("пустой ответ не затирает значения: ${r.out}", r.out.contains("a:3:LTE:1"))
         assertTrue(r.out, r.out.contains("b:4:LTE:1"))
         assertTrue("фолбэк по RSRP: ${r.out}", r.out.contains("c:2:LTE:1"))
-        assertTrue(r.out, r.out.contains("d:0:LTE:0"))
+        assertTrue("NO SERVICE очищает тип/палки: ${r.out}", r.out.contains("d:0::0"))
+    }
+
+    @Test
+    fun zteSignalWorksForOtherZteFamilyPid() {
+        val r = eval(
+            "USB_VENDOR=19d2; USB_PRODUCT=1254; PROFILE_FAMILY=zte; ACTIVE_IF=eth0; " +
+                "ST_BARS=0; ST_TYPE=; ST_REG=0; " +
+                "em_zte_web_get() { printf '%s' '{\"signalbar\":\"4\",\"network_type\":\"LTE\"}'; }; " +
+                "em_zte_web_signal 192.168.0.1; echo \"\$ST_BARS:\$ST_TYPE:\$ST_REG\""
+        )
+        assertEquals(r.out, 0, r.code)
+        assertTrue(r.out, r.out.contains("4:LTE:1"))
     }
 
     @Test
     fun zteDoesNotQueryHuaweiSignalEndpoint() {
-        val bin = File(tmp.root, "fakebin2").apply { mkdirs() }
-        val log = File(tmp.root, "curl2.log")
-        val curl = File(bin, "curl")
-        curl.writeText("#!/bin/sh\nprintf '%s\\n' \"\$*\" >> '$log'\nexit 1\n")
-        curl.setExecutable(true)
+        val (bin, log) = fakeCurl("fakebin2", "exit 1")
         val r = eval(
             "PATH='$bin':\$PATH USB_VENDOR=19d2; USB_PRODUCT=1405; PROFILE_FAMILY=zte; " +
                 "ACTIVE_MODE=net; ACTIVE_IF=eth0; ST_GW=192.168.0.1; ST_IFACE=eth0; " +
@@ -210,27 +308,84 @@ class ModemFixesScriptTest {
     }
 
     @Test
-    fun activePresentDetectsCarrierLossAndMissingIface() {
+    fun signalRefreshFallsBackToAtWhenWebGivesNothing() {
+        val r = eval(
+            "ACTIVE_MODE=net; ST_GW=192.168.0.1; ST_IFACE=; " +
+                "em_web_signal() { :; }; em_at_signal_probe() { echo \"probe:\$1\"; }; " +
+                "ST_BARS=0; ST_TYPE=; ST_ATPORT=/dev/ttyX; em_signal_refresh; " +
+                "ST_BARS=4; ST_TYPE=LTE; em_signal_refresh"
+        )
+        assertEquals(r.out, 0, r.code)
+        val lines = r.out.trim().lines()
+        assertEquals(1, lines.size)
+        assertTrue(lines[0], lines[0].contains("probe:/dev/ttyX"))
+    }
+
+    @Test
+    fun hilinkWebPathDisabledForZte() {
+        val r = eval(
+            "ST_MODE=net; PROFILE_FAMILY=zte; USB_VENDOR=19d2; em_use_hilink_web; echo zte=\$?; " +
+                "PROFILE_FAMILY=huawei; USB_VENDOR=12d1; em_use_hilink_web; echo hw=\$?; " +
+                "ST_MODE=ppp; em_use_hilink_web; echo ppp=\$?"
+        )
+        assertEquals(r.out, 0, r.code)
+        assertTrue(r.out, r.out.contains("zte=1"))
+        assertTrue(r.out, r.out.contains("hw=0"))
+        assertTrue(r.out, r.out.contains("ppp=1"))
+    }
+
+    @Test
+    fun activePresentDetectsCarrierLossIfaceUsbNodeAndWdm() {
         val net = File(tmp.root, "sysnet/eth1").apply { mkdirs() }
         File(net, "carrier").writeText("1\n")
-        val r1 = eval("ACTIVE_MODE=net; ST_IFACE=eth1; ACTIVE_USB_NODE=; em_active_present; echo ok=\$?")
-        assertEquals(r1.out, 0, r1.code)
+        val usb = File(tmp.root, "sysusb/4-1").apply { mkdirs() }
+        val r1 = eval("ACTIVE_MODE=net; ST_IFACE=eth1; ACTIVE_USB_NODE='$root/sysusb/4-1'; em_active_present; echo ok=\$?")
         assertTrue(r1.out, r1.out.contains("ok=0"))
         File(net, "carrier").writeText("0\n")
-        val r2 = eval("ACTIVE_MODE=net; ST_IFACE=eth1; ACTIVE_USB_NODE=; em_active_present; echo gone=\$?")
+        val r2 = eval("ACTIVE_MODE=net; ST_IFACE=eth1; em_active_present; echo gone=\$?")
         assertTrue(r2.out, r2.out.contains("gone=1"))
         File(net, "carrier").writeText("1\n")
-        val r3 = eval("ACTIVE_MODE=net; ST_IFACE=eth2; ACTIVE_USB_NODE=; em_active_present; echo miss=\$?")
-        assertTrue(r3.out, r3.out.contains("miss=1"))
+        val r3 = eval("ACTIVE_MODE=net; ST_IFACE=eth1; ACTIVE_USB_NODE='$root/sysusb/4-1/../missing'; em_active_present; echo node=\$?")
+        assertTrue(r3.out, r3.out.contains("node=1"))
+        assertTrue(usb.isDirectory)
+        val r4 = eval("ACTIVE_MODE=net; ST_IFACE=eth2; ACTIVE_USB_NODE=; em_active_present; echo miss=\$?")
+        assertTrue(r4.out, r4.out.contains("miss=1"))
+        val r5 = eval("ACTIVE_MODE=mbim; WDM_NODE='$root/devcdcwdm0'; ACTIVE_USB_NODE=; em_active_present; echo mbim=\$?")
+        assertTrue(r5.out, r5.out.contains("mbim=1"))
+    }
+
+    @Test
+    fun pauseWatchReturnsEarlyWhenModemDisappears() {
+        val r = eval(
+            "calls=0; em_active_present() { calls=\$((calls + 1)); [ \"\$calls\" -lt 2 ]; }; " +
+                "sleep() { :; }; " +
+                "em_pause_watch 15; echo ticks=\$calls"
+        )
+        assertEquals(r.out, 0, r.code)
+        assertTrue(r.out, r.out.contains("ticks=2"))
+    }
+
+    @Test
+    fun adaptiveWaitUsesFastWindowAndFailures() {
+        val r = eval(
+            "CHECK_FAST=3; CHECK_SLOW=15; FAST_WINDOW=60; " +
+                "fails=0; fast_until=0; echo \"slow=\$(em_connected_wait)\"; " +
+                "fast_until=\$(( $(date +%s) + 60 )); echo \"fast=\$(em_connected_wait)\"; " +
+                "fast_until=0; fails=2; echo \"fail=\$(em_connected_wait)\""
+        )
+        assertEquals(r.out, 0, r.code)
+        assertTrue(r.out, r.out.contains("slow=15"))
+        assertTrue(r.out, r.out.contains("fast=3"))
+        assertTrue(r.out, r.out.contains("fail=3"))
     }
 
     @Test
     fun adaptiveCheckDefaults() {
-        val r = eval("echo \"\$CHECK_FAST:\$CHECK_SLOW:\$FAST_WINDOW\"")
+        val r = eval("echo \"\$CHECK_FAST:\$CHECK_SLOW:\$FAST_WINDOW:\$PROBE_BUDGET\"")
         assertEquals(r.out, 0, r.code)
-        assertTrue(r.out, r.out.contains("3:15:60"))
+        assertTrue(r.out, r.out.contains("3:15:60:4"))
         val text = asset("evo-modem.sh").readText()
         assertTrue(text.contains("em_pause_watch"))
-        assertTrue(text.contains("em_active_present"))
+        assertTrue(text.contains("em_drop_active_state"))
     }
 }

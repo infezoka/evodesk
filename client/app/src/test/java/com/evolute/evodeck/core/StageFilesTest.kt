@@ -267,13 +267,15 @@ class StageFilesTest {
         file("apply/evo-common.sh").writeBytes(ByteArray(0))
         file("agents/evo.dex").delete()
         file("apply/evo.dex").writeBytes(ByteArray(5_000))
+        file("kmod/usbserial.ko").writeBytes(ByteArray(3))
+        val kmodItem = StageFiles.plan(listOf("evo-usbserial.ko")) { ByteArray(3) }
         val raw = PosixShell.eval(
             tmp.root,
-            "echo '=== evodeck files'; cd $base && sha256sum apply/* bin/* agents/* 2>/dev/null | awk '{print substr(\$1,1,12), \$2}'; echo '=== adapter ids'"
+            "echo '=== evodeck files'; cd $base && sha256sum evo.dex evo.dex.version apply/* bin/* agents/* kmod/* 2>/dev/null | awk '{print substr(\$1,1,12), \$2}'; echo '=== adapter ids'"
         ).out
         assertEquals(
-            "целых 4, пустых 1, нет 1, не совпало 1; пуст: apply/evo-common.sh; нет: agents/evo.dex; не совпал: apply/evo.dex",
-            StageFiles.compare(raw, items)
+            "целых 5, пустых 1, нет 1, не совпало 1; пуст: apply/evo-common.sh; нет: agents/evo.dex; не совпал: apply/evo.dex",
+            StageFiles.compare(raw, items + kmodItem)
         )
         assertTrue(StageFiles.compare(raw.substringBefore("=== adapter"), items).startsWith("не сверены"))
         assertTrue(File("src/main/java/com/evolute/evodeck/core/DeviceDiag.kt").let { if (it.exists()) it else File("app", it.path) }.readText()
@@ -288,6 +290,18 @@ class StageFilesTest {
         assertEquals("kmod/usb_wwan.ko", wwan.path)
         val serial = StageFiles.plan(listOf("evo-usbserial.ko")) { byteArrayOf(1) }.single()
         assertEquals("kmod/usbserial.ko", serial.path)
+        val option = StageFiles.plan(listOf("evo-option.ko")) { byteArrayOf(1) }.single()
+        assertEquals("kmod/option.ko", option.path)
+    }
+
+    @Test
+    fun `kernel modules are covered by look and purge commands`() {
+        val kmodItems = StageFiles.plan(listOf("evo-option.ko", "evo-ppp_async.ko")) { byteArrayOf(1) }
+        val look = StageFiles.lookCommand(kmodItems, full = true)
+        assertTrue(look, look.contains("kmod/option.ko"))
+        assertTrue(look, look.contains("kmod/ppp_async.ko"))
+        val purge = StageFiles.purgeCommand(kmodItems)
+        assertTrue(purge, purge.contains("keepk=' kmod/option.ko kmod/ppp_async.ko '"))
     }
 }
 
