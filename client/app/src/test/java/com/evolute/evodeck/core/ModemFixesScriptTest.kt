@@ -207,6 +207,14 @@ class ModemFixesScriptTest {
     }
 
     @Test
+    fun scanFamilyPhoneRndisIsNotKnownWithoutModemLabel() {
+        usbDevice("1-1", "12d1", "107e", "02", "HUAWEI P30")
+        val r = eval("em_scan_usb; echo rc=\$? known=\$USB_KNOWN vid=\$USB_VENDOR")
+        assertEquals(r.out, 0, r.code)
+        assertTrue(r.out, r.out.contains("rc=1 known=0 vid="))
+    }
+
+    @Test
     fun scanFamilyModemStillWorksForKnownZteFamily() {
         usbDevice("1-1", "19d2", "1405", "02", "ZXIC Mobile Boardband")
         val r = eval("em_scan_usb; echo rc=\$? known=\$USB_KNOWN vid=\$USB_VENDOR pid=\$USB_PRODUCT")
@@ -311,14 +319,35 @@ class ModemFixesScriptTest {
     fun signalRefreshFallsBackToAtWhenWebGivesNothing() {
         val r = eval(
             "ACTIVE_MODE=net; ST_GW=192.168.0.1; ST_IFACE=; " +
-                "em_web_signal() { :; }; em_at_signal_probe() { echo \"probe:\$1\"; }; " +
+                "em_web_signal() { :; }; em_at_signal_probe() { echo \"probe:[\$1]\"; }; " +
                 "ST_BARS=0; ST_TYPE=; ST_ATPORT=/dev/ttyX; em_signal_refresh; " +
-                "ST_BARS=4; ST_TYPE=LTE; em_signal_refresh"
+                "ST_BARS=4; ST_TYPE=LTE; em_signal_refresh; " +
+                "ACTIVE_MODE=ppp; PPP_PORT=/dev/ttyP; ST_ATPORT=/dev/ttyA; ST_BARS=0; ST_TYPE=; " +
+                "em_pppd_alive() { return 0; }; em_signal_refresh"
         )
         assertEquals(r.out, 0, r.code)
         val lines = r.out.trim().lines()
-        assertEquals(1, lines.size)
-        assertTrue(lines[0], lines[0].contains("probe:/dev/ttyX"))
+        assertEquals(lines.toString(), 2, lines.size)
+        assertTrue(lines[0], lines[0].contains("probe:[]"))
+        assertTrue("ppp пропускает порт pppd: ${lines[1]}", lines[1].contains("probe:[/dev/ttyP]"))
+    }
+
+    @Test
+    fun atSignalProbePicksFreePortAndParsesCsqCops() {
+        val d1 = File(tmp.root, "devttyUSB0").apply { writeText("x") }
+        val d2 = File(tmp.root, "devttyUSB4").apply { writeText("x") }
+        val r = eval(
+            "em_lock() { return 0; }; em_unlock() { :; }; " +
+                "em_dev_belongs_usb() { return 0; }; em_active_present() { return 0; }; " +
+                "em_port_busy() { [ \"\$1\" = '$d1' ]; }; " +
+                "em_at_ready() { return 0; }; " +
+                "em_at_run() { case \"\$1\" in '$d1') return 1 ;; esac; " +
+                "printf '+CSQ: 20,0\\n+COPS: 0,0,\"T2\",7\\n'; }; " +
+                "ST_BARS=0; ST_TYPE=; ST_OPER=; ST_ATPORT='$d1'; " +
+                "EVOMOD_AT_CANDIDATES='$d1 $d2' em_at_signal_probe ''; echo \"rc=\$?:\$ST_BARS:\$ST_TYPE:\$ST_OPER\""
+        )
+        assertEquals(r.out, 0, r.code)
+        assertTrue("занятый порт пропущен, взят следующий: ${r.out}", r.out.contains("rc=0:4:LTE:T2"))
     }
 
     @Test

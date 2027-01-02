@@ -876,6 +876,7 @@ em_tty_by_if() {
 em_at_try() {
     _at_try_port=${1:-}
     [ -n "$_at_try_port" ] || return 1
+    [ -n "${USB_NODE:-}" ] && em_dev_belongs_usb "$_at_try_port" || return 1
     [ -c "$_at_try_port" ] || return 1
     em_port_busy "$_at_try_port" && return 1
     em_at_ready "$_at_try_port" || return 1
@@ -1110,14 +1111,20 @@ em_scan_usb() {
         case "$labels" in
             *android*|*iphone*|*smartphone*|*"cell phone"*|*phone*|*galaxy*|*pixel*|*redmi*|*poco*|*vivo*|*oppo*|*realme*|*oneplus*) continue ;;
         esac
+        strong_hint=0
         case "$labels" in
-            *modem*|*wwan*|*lte*|*4g*|*3g*|*hilink*|*huawei*|*qualcomm*|*quectel*|*fibocom*|*sierra*|*telit*|*simcom*|*zte*|*mobile*|*connect*)
+            *modem*|*wwan*|*lte*|*4g*|*3g*|*hilink*|*broadband*|*boardband*|*wcdma*|*gprs*|*umts*|*hsdpa*)
+                hint=1; strong_hint=1 ;;
+        esac
+        case "$labels" in
+            *huawei*|*qualcomm*|*quectel*|*fibocom*|*sierra*|*telit*|*simcom*|*zte*|*mobile*|*connect*)
                 hint=1 ;;
         esac
         em_profile_lookup "$vid" "$pid"
         _prof_rc=$?
         if [ "$_prof_rc" = "0" ]; then
-            if em_profile_has_quirk qualcomm-firehose || em_profile_has_quirk qualcomm-sahara; then
+            if [ -z "${PROFILE_AT_IF:-}" ] && [ -z "${PROFILE_PPP_IF:-}" ] && \
+                { em_profile_has_quirk qualcomm-firehose || em_profile_has_quirk qualcomm-sahara; }; then
                 em_profile_reset
                 continue
             fi
@@ -1131,10 +1138,11 @@ em_scan_usb() {
         if [ "$_prof_rc" = "0" ]; then
             if [ "${PROFILE_MATCH:-}" = "exact" ]; then
                 known=1
-            elif [ "$cdc" = "1" ]; then
+            elif [ "$strong_hint" = "1" ]; then
                 # Семейный wildcard (например, 19d2 * / 12d1 *) достаточен только
-                # при подтверждении интерфейсом CDC (сеть/данные): телефоны того же
-                # вендора с ADB/MTP так модемом не становятся.
+                # при явной модемной метке (modem/broadband/wwan/...): телефоны
+                # того же вендора (в т.ч. RNDIS-модем телефона) так модемом не
+                # становятся; остальные подтверждаются AT-сигнатурой.
                 known=1
             fi
         fi
@@ -1704,6 +1712,7 @@ em_internet_ok() {
     fi
     for _io_ip in $PING_IPS; do
         [ "${stop_flag:-0}" = "1" ] && return 1
+        if [ -n "${ST_IFACE:-}" ] && ! em_active_present; then return 1; fi
         if ping -c 1 -W "$PING_TIMEOUT" -I "$iface" "$_io_ip" >/dev/null 2>&1; then
             return 0
         fi
@@ -1984,7 +1993,7 @@ em_stop_pppd() {
 em_net_down() {
     em_stop_pppd
     if [ -n "${WDM_NODE:-}" ] && command -v mbimcli >/dev/null 2>&1; then
-        timeout 15 mbimcli -d "$WDM_NODE" --disconnect >/dev/null 2>&1 || true
+        timeout 5 mbimcli -d "$WDM_NODE" --disconnect >/dev/null 2>&1 || true
     fi
     ip rule del pref "$PREF_FROM" 2>/dev/null || true
     ip rule del pref "$PREF_OIF" 2>/dev/null || true
@@ -1998,7 +2007,7 @@ em_net_down() {
     fi
     rm -f "$PPP_OPTS" 2>/dev/null || true
     if [ -n "${WDM_NODE:-}" ] && [ -n "${QMI_NET:-}" ] && command -v qmicli >/dev/null 2>&1; then
-        timeout 15 qmicli -d "$WDM_NODE" --wds-stop-network="$QMI_NET" >/dev/null 2>&1 || true
+        timeout 5 qmicli -d "$WDM_NODE" --wds-stop-network="$QMI_NET" >/dev/null 2>&1 || true
     fi
     QMI_NET=
     em_dns_chain_down
@@ -2766,7 +2775,7 @@ em_mbim_up() {
             [ "$bits" -gt 0 ] && prefix=$bits ;;
     esac
     if [ -z "$addr" ]; then
-        timeout 15 mbimcli -d "$WDM_NODE" --disconnect >/dev/null 2>&1 || true
+        timeout 5 mbimcli -d "$WDM_NODE" --disconnect >/dev/null 2>&1 || true
         ST_BAD="MBIM не выдал IP"
         return 1
     fi
@@ -2838,7 +2847,7 @@ em_qmi_up() {
     dns=$(printf '%s\n' "$cfg_out" | awk -F: '/IPv4 DNS/ {gsub(/ /, "", $2); print $2; exit}')
     if [ -z "$addr" ]; then
         if [ -n "$QMI_NET" ]; then
-            timeout 15 qmicli -d "$WDM_NODE" --wds-stop-network="$QMI_NET" >/dev/null 2>&1 || true
+            timeout 5 qmicli -d "$WDM_NODE" --wds-stop-network="$QMI_NET" >/dev/null 2>&1 || true
         fi
         QMI_NET=
         ST_BAD="QMI не выдал IP"
@@ -2899,15 +2908,17 @@ em_at_signal_probe() {
     _as_done=1
     if em_lock; then
         _as_try=0
-        for _as_cand in "${ST_ATPORT:-}" /dev/ttyUSB0 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyACM0 /dev/ttyACM1; do
+        for _as_cand in "${ST_ATPORT:-}" ${EVOMOD_AT_CANDIDATES:-/dev/ttyUSB0 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB4 /dev/ttyUSB5 /dev/ttyACM0 /dev/ttyACM1 /dev/ttyACM2 /dev/ttyACM3}; do
             [ -n "$_as_cand" ] || continue
-            [ -c "$_as_cand" ] || continue
+            [ -e "$_as_cand" ] || continue
             [ "$_as_cand" = "$_as_skip" ] && continue
+            [ "${stop_flag:-0}" = "1" ] && break
+            em_active_present || break
             em_dev_belongs_usb "$_as_cand" || continue
             em_port_busy "$_as_cand" && continue
-            em_at_ready "$_as_cand" || continue
             _as_try=$((_as_try + 1))
             [ "$_as_try" -gt 2 ] && break
+            em_at_ready "$_as_cand" || continue
             _as_out=$(em_at_run "$_as_cand" 1 'AT+CSQ' 'AT+COPS?' 2>/dev/null || true)
             _as_val=$(printf '%s\n' "$_as_out" | awk -F'[:,]' '/^\+CSQ:/ {gsub(/ /, "", $2); print $2; exit}')
             case "$_as_val" in
@@ -2933,7 +2944,7 @@ em_signal_refresh() {
         net)
             em_web_signal "$ST_GW"
             if [ "${ST_BARS:-0}" = "0" ] || [ -z "${ST_TYPE:-}" ]; then
-                em_at_signal_probe "${ST_ATPORT:-}" || true
+                em_at_signal_probe "" || true
             fi ;;
         mbim)
             if [ -n "$WDM_NODE" ] && command -v mbimcli >/dev/null 2>&1; then
@@ -2955,7 +2966,7 @@ em_signal_refresh() {
             fi ;;
         ppp)
             if em_pppd_alive; then
-                em_at_signal_probe "${ST_ATPORT:-}" || true
+                em_at_signal_probe "${PPP_PORT:-${ST_ATPORT:-}}" || true
             fi ;;
     esac
 }
@@ -2963,12 +2974,12 @@ em_signal_refresh() {
 # --- SMS/USSD --------------------------------------------------------------------------
 
 em_use_hilink_web() {
-    # Huawei HiLink web API (SesTokInfo, /api/sms, /api/ussd) есть не у всех
-    # net-модемов: у ZTE он отсутствует, там остаётся AT-путь.
+    # Huawei HiLink web API (SesTokInfo, /api/sms, /api/ussd) только для Huawei:
+    # у ZTE и прочих net-модемов его нет, там остаётся AT-путь.
     case "${ST_MODE:-}" in net) ;; *) return 1 ;; esac
-    [ "${PROFILE_FAMILY:-}" = "zte" ] && return 1
-    case "${USB_VENDOR:-}" in 19d2) return 1 ;; esac
-    return 0
+    case "${USB_VENDOR:-}" in 12d1) return 0 ;; esac
+    [ "${PROFILE_FAMILY:-}" = "huawei" ] && return 0
+    return 1
 }
 
 em_web_gateway() {
@@ -3335,9 +3346,12 @@ em_daemon() {
                     pause_wait_plug=0
                     continue
                 fi
-            elif [ "${ST_PRESENT:-0}" != "0" ] || [ "${ST_STAGE:-}" != "search" ]; then
-                state_clear
-                ST_STAGE=search
+            else
+                if [ "${ST_PRESENT:-0}" != "0" ] || [ "${ST_STAGE:-}" != "search" ]; then
+                    state_clear
+                    ST_STAGE=search
+                fi
+                pause_wait_plug=1
             fi
             state_store
             em_pause 1

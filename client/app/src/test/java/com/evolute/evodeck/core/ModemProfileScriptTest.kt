@@ -59,7 +59,11 @@ class ModemProfileScriptTest {
 
         val z = profile("19d2", "1405")
         assertEquals(z.out, 0, z.code)
-        assertTrue(z.out, z.out.contains("family=zte at_if= ppp_if= ignore_if= quirks= source=zte/*.rules (family)"))
+        assertTrue(z.out, z.out.contains("family=zte at_if= ppp_if= ignore_if= quirks= source=local-observed"))
+
+        val zfam = profile("19d2", "ffff")
+        assertEquals(zfam.out, 0, zfam.code)
+        assertTrue(zfam.out, zfam.out.contains("family=zte at_if= ppp_if= ignore_if= quirks= source=zte/*.rules (family)"))
 
         val ppp = profile("1e0e", "9206")
         assertEquals(ppp.out, 0, ppp.code)

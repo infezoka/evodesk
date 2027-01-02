@@ -5,6 +5,7 @@
 # at_if/ppp_if/ignore_if are USB interface numbers in hex (bInterfaceNumber).
 # quirks: normalized ID_MM_* flags; device-ignore also excludes the device.
 # Row 12d1:1001 is local-observed (Huawei E1550, if #0 is modem/PPP; PPP on #2 fails LCP).
+# Row 19d2:1405 is local-observed (ZXIC MF833R: RNDIS net modem, no AT/PPP ports).
 # Huawei class-based AT roles (no VID:PID) are not imported; fallback AT scan covers them.
 0489	e0b4	foxconn	02	-	-	-	foxconn/77-mm-foxconn-port-types.rules
 0489	e0b5	foxconn	02	-	-	-	foxconn/77-mm-foxconn-port-types.rules
@@ -98,6 +99,7 @@
 19d2	1254	zte	03	-	-	-	zte/77-mm-zte-port-types.rules
 19d2	1268	zte	03	-	-	-	zte/77-mm-zte-port-types.rules
 19d2	1402	zte	-	-	-	ignore-cdc-wdm,ignore-net	zte/77-mm-zte-port-types.rules
+19d2	1405	zte	-	-	-	-	local-observed
 19d2	1515	zte	00	-	-	-	zte/77-mm-zte-port-types.rules
 19d2	2002	zte	03	-	-	-	zte/77-mm-zte-port-types.rules
 19d2	2003	zte	03	-	-	-	zte/77-mm-zte-port-types.rules

@@ -38,6 +38,8 @@ AMBIGUOUS_VIDS = {"05c6", "8087"}
 # (ttyUSB0); if #2 отвечает на AT, но PPP по нему не поднимается (LCP timeout).
 LOCAL_OBSERVED = (
     ("12d1", "1001", "huawei", "00", "", "", "strict-at-if,soft-reset-on-dial-fail", "local-observed"),
+    # ZXIC MF833R (19d2:1405) на ГУ: RNDIS-модем (eth1), AT/PPP-портов по профилю нет.
+    ("19d2", "1405", "zte", "", "", "", "", "local-observed"),
 )
 
 
@@ -130,6 +132,7 @@ def render(rows):
         "# at_if/ppp_if/ignore_if are USB interface numbers in hex (bInterfaceNumber).",
         "# quirks: normalized ID_MM_* flags; device-ignore also excludes the device.",
         "# Row 12d1:1001 is local-observed (Huawei E1550, if #0 is modem/PPP; PPP on #2 fails LCP).",
+        "# Row 19d2:1405 is local-observed (ZXIC MF833R: RNDIS net modem, no AT/PPP ports).",
         "# Huawei class-based AT roles (no VID:PID) are not imported; fallback AT scan covers them.",
     ]
     vendors = collections.defaultdict(set)

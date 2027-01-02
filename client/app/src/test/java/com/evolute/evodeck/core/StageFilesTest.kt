@@ -278,8 +278,9 @@ class StageFilesTest {
             StageFiles.compare(raw, items + kmodItem)
         )
         assertTrue(StageFiles.compare(raw.substringBefore("=== adapter"), items).startsWith("не сверены"))
-        assertTrue(File("src/main/java/com/evolute/evodeck/core/DeviceDiag.kt").let { if (it.exists()) it else File("app", it.path) }.readText()
-            .contains("echo '=== evodeck files'; cd \$DIR 2>/dev/null && sha256sum "))
+        val diagSrc = File("src/main/java/com/evolute/evodeck/core/DeviceDiag.kt").let { if (it.exists()) it else File("app", it.path) }.readText()
+        assertTrue(diagSrc.contains("echo '=== evodeck files'; cd \$DIR 2>/dev/null && sha256sum "))
+        assertTrue("sha256sum в DeviceDiag должен включать kmod/*", diagSrc.contains("agents/* kmod/*"))
     }
 
     @Test
