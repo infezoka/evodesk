@@ -441,8 +441,8 @@ class ModemFixesScriptTest {
         val ps = File(tmp.root, "psbin/ps")
         ps.writeText(
             "#!/bin/sh\n" +
-                "if [ -n \"\$FAKE_FILE\" ]; then cat \"\$FAKE_FILE\"; exit 0; fi\n" +
                 "if [ -n \"\$FAKE_W_FAIL\" ]; then case \" \$* \" in *\" -w \"*) exit 1 ;; esac; fi\n" +
+                "if [ -n \"\$FAKE_FILE\" ]; then cat \"\$FAKE_FILE\"; exit 0; fi\n" +
                 "case \" \$* \" in\n" +
                 "  *\" PID,ARGS \"*) printf '2147483647 %s file %s %s 115200\\n' \"\${FAKE_CMD:-pppd}\" \"\$FAKE_OPTS\" \"\$FAKE_AT\" ;;\n" +
                 "  *) if [ -n \"\$FAKE_NONE\" ]; then printf 'sh /x\\n'; else printf '%s file %s %s 115200\\n' \"\${FAKE_CMD:-pppd}\" \"\$FAKE_OPTS\" \"\$FAKE_AT\"; fi ;;\n" +
@@ -473,7 +473,7 @@ class ModemFixesScriptTest {
                 "printf 'sh /x\\n' > '$rawFile'; " +
                 "PATH='$bin':\$PATH FAKE_FILE='$rawFile' PPP_OPTS= ST_ATPORT= em_pppd_alive; echo emptyalive_none=\$?; " +
                 "printf '2147483645 pppd file /opts /dev/ttyUSB0 115200\\n' > '$rawFile'; " +
-                "PATH='$bin':\$PATH FAKE_FILE='$rawFile' FAKE_OPTS=/opts FAKE_AT=/dev/ttyUSB0 PPP_OPTS=/opts ST_ATPORT=/dev/ttyUSB0 em_stop_pppd; echo stop=\$?:\$killcalls"
+                "PATH='$bin':\$PATH FAKE_W_FAIL=1 FAKE_FILE='$rawFile' FAKE_OPTS=/opts FAKE_AT=/dev/ttyUSB0 PPP_OPTS=/opts ST_ATPORT=/dev/ttyUSB0 em_stop_pppd; echo stop=\$?:\$killcalls"
         )
         assertEquals(r.out, 0, r.code)
         assertTrue(r.out, r.out.contains("alive=0"))
