@@ -58,8 +58,8 @@ android {
         applicationId = "com.evolute.evodeck"
         minSdk = 26
         targetSdk = 34
-        versionCode = 150
-        versionName = "1.149"
+        versionCode = 151
+        versionName = "1.150"
         buildConfigField("String", "CHANNEL", "\"test\"")
         buildConfigField("String", "LOG_BASE_URL", buildConfigString(logBaseUrl))
         buildConfigField("String", "LOG_API_KEY", buildConfigString(logApiKey))

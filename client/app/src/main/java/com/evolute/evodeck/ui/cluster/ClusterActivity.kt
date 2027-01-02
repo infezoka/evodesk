@@ -186,13 +186,14 @@ class ClusterActivity : ComponentActivity() {
         guardDeath?.let { d -> guardBinder?.let { b -> runCatching { b.unlinkToDeath(d, 0) } } }
         guardDeath = null
         guardBinder = null
+        val connected = guard != null
         guard = null
         if (guardBound) {
             runCatching { unbindService(guardConnection) }
             guardBound = false
         }
         if (guardStarted) {
-            ClusterGuardService.stop(this)
+            ClusterGuardService.stop(this, connected)
             guardStarted = false
         }
         if (sessionOpen) {

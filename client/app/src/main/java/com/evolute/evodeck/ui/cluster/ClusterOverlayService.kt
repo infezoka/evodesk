@@ -53,11 +53,15 @@ class ClusterOverlayService : Service() {
     private var clusterDisplayId = Display.DEFAULT_DISPLAY
     private var appOpsWatcher: AppOpsManager.OnOpChangedListener? = null
     private var guard: Messenger? = null
+    /** Сколько раз подряд сторож не привязался вовремя. */
+    private var guardTries = 0
     /** Привязка к сторожу не завершилась за отведённое время — слой без сторожа не оставляем. */
     private val bindTimeout = Runnable {
         if (!ending && guard == null) {
-            Log.w(TAG, "guard bind timeout")
-            teardown()
+            guardTries++
+            val retry = ClusterLayerPolicy.retryGuard(guardTries)
+            Log.w(TAG, "guard bind timeout, try $guardTries, ${if (retry) "retry" else "give up"}")
+            if (retry) suspendLayer("guard is not ready") else teardown()
         }
     }
     private val climateCal by lazy { ClimateCalibrationStore(this) }
@@ -72,7 +76,7 @@ class ClusterOverlayService : Service() {
     private var suspended = false
     private val resumeLayer = Runnable {
         if (!ending && suspended && findClusterDisplay() != null) {
-            Log.i(TAG, "cluster display is back")
+            Log.i(TAG, "layer resumed")
             startLayer(null)
         }
     }
@@ -129,6 +133,7 @@ class ClusterOverlayService : Service() {
             handler.removeCallbacks(bindTimeout)
             val m = Messenger(service)
             guard = m
+            guardTries = 0
             runCatching {
                 // Смерть сторожа, которого мы уже отпустили (suspendLayer), — не сбой.
                 service.linkToDeath({ handler.post { if (guard === m) teardown() } }, 0)
@@ -324,10 +329,12 @@ class ClusterOverlayService : Service() {
      * Дисплей приборки выключен или пропал (ACC off, перезапуск QNX HMI). Окна, поток данных и
      * сторож снимаются как при штатном закрытии, но сервис живёт и поднимает слой, когда
      * дисплей вернётся. Таймеров нет: только слушатель дисплея, ГУ не будим.
+     *
+     * Тот же путь — если сторож не поднялся вовремя ([bindTimeout]): дисплей на месте, и слой вернётся через [RESUME_DELAY_MS].
      */
-    private fun suspendLayer() {
+    private fun suspendLayer(why: String = "cluster display is off") {
         if (ending) return
-        Log.i(TAG, "cluster display is off: layer suspended")
+        Log.i(TAG, "$why: layer suspended")
         suspended = true
         handler.removeCallbacks(bindTimeout)
         handler.removeCallbacks(beat)
@@ -337,11 +344,12 @@ class ClusterOverlayService : Service() {
         vehicleSub = null
         handler.removeCallbacks(markStable)
         sendBye()
+        val connected = guard != null
         guard = null
         ClusterSafety.endClean(this, safetyBegan)
         safetyBegan = false
         runCatching { unbindService(guardConnection) }
-        ClusterGuardService.stop(this)
+        ClusterGuardService.stop(this, connected)
         // Безусловно: на паузе сна поток стоит, но поднялся бы сам при пробуждении.
         runCatching { VehicleGateway.stop() }
         views.forEach { v -> runCatching { wm?.removeViewImmediate(v) } }
@@ -377,6 +385,7 @@ class ClusterOverlayService : Service() {
             ClusterSafety.endClean(this, safetyBegan)
         }
         runCatching { unbindService(guardConnection) }
+        val connected = guard != null
         guard = null
         displayListener?.let {
             runCatching { (getSystemService(DisplayManager::class.java)).unregisterDisplayListener(it) }
@@ -399,7 +408,7 @@ class ClusterOverlayService : Service() {
         if (ClusterSafety.lastBeat(this) != -1L) {
             ClusterSafety.endClean(this, safetyBegan)
         }
-        ClusterGuardService.stop(this)
+        ClusterGuardService.stop(this, connected)
         super.onDestroy()
     }
     override fun onBind(intent: Intent?): IBinder? = null
@@ -658,6 +667,7 @@ class ClusterOverlayService : Service() {
         sendBye()
         ClusterSafety.endClean(this, safetyBegan)
         runCatching { unbindService(guardConnection) }
+        val connected = guard != null
         guard = null
         runCatching {
             views.forEach { wm?.removeViewImmediate(it) }
@@ -666,7 +676,7 @@ class ClusterOverlayService : Service() {
         cards.clear()
         wm = null
         ClusterSafety.endClean(this, safetyBegan)
-        ClusterGuardService.stop(this)
+        ClusterGuardService.stop(this, connected)
         // До killProcess: отпустить feed-lock и закрыть сессию EvoCar штатно.
         runCatching { VehicleGateway.stop() }
         stopSelf()
@@ -791,7 +801,8 @@ class ClusterOverlayService : Service() {
         private const val NOTIF_ID = 4182
         private const val SHOW_RETRY_MS = 60_000L
         private const val RESUME_DELAY_MS = 2_000L
-        private const val BIND_TIMEOUT_MS = 3_000L
+        /** На загрузке ГУ сторож отвечал через 4,3 с (02.01.2027), прежних 3 с не хватило. */
+        private const val BIND_TIMEOUT_MS = 15_000L
         /** Значение карточки: число (со знаком/дробью), необязательный пробел, единица. */
         /**
          * Можно ли показать окно виджета. С 1.82 размещение свободное: только экран

@@ -3,7 +3,7 @@
 Неофициальное приложение-тюнер для головного устройства Evolute i-Space / Seres M5
 (ROM F515, SoC SA8155, гостевой Android 11 под QNX).
 
-Пакет: `com.evolute.evodeck`. Версия: **1.149** (versionCode 150).
+Пакет: `com.evolute.evodeck`. Версия: **1.150** (versionCode 151).
 
 > Приложение бесплатное.
 
