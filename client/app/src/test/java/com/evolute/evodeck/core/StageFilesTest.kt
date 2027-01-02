@@ -22,6 +22,7 @@ class StageFilesTest {
 
     private val assets = linkedMapOf(
         "evo-common.sh" to "LOGS=1\n".toByteArray(),
+        "evo-modem-profiles.tsv" to "vid\tpid\n12d1\t1001\n".toByteArray(),
         "evo-keys-apply.sh" to "echo APPLY_OK\n".toByteArray(),
         "evo.dex" to ByteArray(5_000) { (it * 7).toByte() },
         "evo-inject64" to ByteArray(900) { 3 },
@@ -77,8 +78,9 @@ class StageFilesTest {
         assertAllGood()
         assertEquals("149:1", file(".stage").readText())
         assertTrue("evo-inject64 запускаемый", file("bin/evo-inject64").canExecute())
+        assertFalse("tsv только для чтения", file("apply/evo-modem-profiles.tsv").canExecute())
         assertEquals(items.map { it.path }, pushed)
-        assertEquals(listOf("ассеты разложены: заменено 6, все 6 целы"), notes)
+        assertEquals(listOf("ассеты разложены: заменено 7, все 7 целы"), notes)
         ensure(locked = { error("целым файлам замок не нужен") })
         assertEquals(1, commands.size)
         assertEquals(1, notes.size)
@@ -94,7 +96,7 @@ class StageFilesTest {
         ensure()
         assertAllGood()
         assertEquals("целое не трогаем", (zero + "agents/evo.dex").toSet(), pushed.toSet())
-        assertTrue(notes.last(), notes.last().startsWith("ассеты были повреждены при верной метке (целых 2, пустых 3, нет 1, не совпало 0; пуст: apply/evo-common.sh"))
+        assertTrue(notes.last(), notes.last().startsWith("ассеты были повреждены при верной метке (целых 3, пустых 3, нет 1, не совпало 0; пуст: apply/evo-common.sh"))
     }
 
     /** Те же нулевые копии в кэше приложения, которые раньше уходили на машину как готовые. */
@@ -150,7 +152,7 @@ class StageFilesTest {
         )) {
             transfer = bad
             val e = assertThrows(StageFiles.Broken::class.java) { ensure() }
-            assertTrue(e.message!!, "НЕ разложены — целых 5, пустых 1" in e.message!!)
+            assertTrue(e.message!!, "НЕ разложены — целых 6, пустых 1" in e.message!!)
             assertFalse(file(".stage").exists())
         }
         assertTrue(dir.walk().none { "evo-tmp" in it.name })
@@ -191,7 +193,7 @@ class StageFilesTest {
         assertEquals(3, pushed.size)
         assertFalse(file(".stage").exists())
         ensure()
-        assertEquals(3, pushed.size)
+        assertEquals(4, pushed.size)
         assertAllGood()
     }
 
@@ -265,17 +267,42 @@ class StageFilesTest {
         file("apply/evo-common.sh").writeBytes(ByteArray(0))
         file("agents/evo.dex").delete()
         file("apply/evo.dex").writeBytes(ByteArray(5_000))
+        file("kmod/usbserial.ko").writeBytes(ByteArray(3))
+        val kmodItem = StageFiles.plan(listOf("evo-usbserial.ko")) { ByteArray(3) }
         val raw = PosixShell.eval(
             tmp.root,
-            "echo '=== evodeck files'; cd $base && sha256sum apply/* bin/* agents/* 2>/dev/null | awk '{print substr(\$1,1,12), \$2}'; echo '=== adapter ids'"
+            "echo '=== evodeck files'; cd $base && sha256sum evo.dex evo.dex.version apply/* bin/* agents/* kmod/* 2>/dev/null | awk '{print substr(\$1,1,12), \$2}'; echo '=== adapter ids'"
         ).out
         assertEquals(
-            "целых 3, пустых 1, нет 1, не совпало 1; пуст: apply/evo-common.sh; нет: agents/evo.dex; не совпал: apply/evo.dex",
-            StageFiles.compare(raw, items)
+            "целых 5, пустых 1, нет 1, не совпало 1; пуст: apply/evo-common.sh; нет: agents/evo.dex; не совпал: apply/evo.dex",
+            StageFiles.compare(raw, items + kmodItem)
         )
         assertTrue(StageFiles.compare(raw.substringBefore("=== adapter"), items).startsWith("не сверены"))
-        assertTrue(File("src/main/java/com/evolute/evodeck/core/DeviceDiag.kt").let { if (it.exists()) it else File("app", it.path) }.readText()
-            .contains("echo '=== evodeck files'; cd \$DIR 2>/dev/null && sha256sum "))
+        val diagSrc = File("src/main/java/com/evolute/evodeck/core/DeviceDiag.kt").let { if (it.exists()) it else File("app", it.path) }.readText()
+        assertTrue(diagSrc.contains("echo '=== evodeck files'; cd \$DIR 2>/dev/null && sha256sum "))
+        assertTrue("sha256sum в DeviceDiag должен включать kmod/*", diagSrc.contains("agents/* kmod/*"))
+    }
+
+    @Test
+    fun kernelModuleAssetIsStagedUnderModuleName() {
+        val item = StageFiles.plan(listOf("evo-ppp_async.ko")) { byteArrayOf(1) }.single()
+        assertEquals("kmod/ppp_async.ko", item.path)
+        val wwan = StageFiles.plan(listOf("evo-usb_wwan.ko")) { byteArrayOf(1) }.single()
+        assertEquals("kmod/usb_wwan.ko", wwan.path)
+        val serial = StageFiles.plan(listOf("evo-usbserial.ko")) { byteArrayOf(1) }.single()
+        assertEquals("kmod/usbserial.ko", serial.path)
+        val option = StageFiles.plan(listOf("evo-option.ko")) { byteArrayOf(1) }.single()
+        assertEquals("kmod/option.ko", option.path)
+    }
+
+    @Test
+    fun `kernel modules are covered by look and purge commands`() {
+        val kmodItems = StageFiles.plan(listOf("evo-option.ko", "evo-ppp_async.ko")) { byteArrayOf(1) }
+        val look = StageFiles.lookCommand(kmodItems, full = true)
+        assertTrue(look, look.contains("kmod/option.ko"))
+        assertTrue(look, look.contains("kmod/ppp_async.ko"))
+        val purge = StageFiles.purgeCommand(kmodItems)
+        assertTrue(purge, purge.contains("keepk=' kmod/option.ko kmod/ppp_async.ko '"))
     }
 }
 

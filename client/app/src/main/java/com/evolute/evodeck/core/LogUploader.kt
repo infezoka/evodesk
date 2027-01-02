@@ -215,10 +215,14 @@ object DiagBundle {
         return lines.dropLast(1).filter { it.length >= MIN_RAW_LEN && !it.equals("unknown", ignoreCase = true) }.distinct()
     }
 
-    /** `androidboot.serialno=…` (dmesg) и `[ro.serialno]: [...]` (getprop). */
+    /** `androidboot.serialno=…` (dmesg), `[ro.serialno]: [...]` (getprop) и USB `SerialNumber:`. */
     private val SERIAL_KEY = Regex("(serialno(?:=|\\]:\\s*\\[))[^\\s\\],\"]+")
+    private val USB_SERIAL_KEY = Regex("(?i)(SerialNumber:\\s*)[^\\s,;]+")
+    private val SERIAL_LABEL = Regex("(?i)(\\bSerial(?: Number)?\\s*[:=]\\s*)[^\\s,;]+")
+    private val IMEI_LABEL = Regex("(?i)(\\b(?:IMEI|IMEISV|MEID)\\s*[:=]\\s*)[0-9A-Fa-f-]{6,20}")
 
     private val VIN_KEY = Regex("(\"(?:vin|VIN|Vin)\"\\s*:\\s*)\"[^\"]*\"")
+    private val IMEI_LIKE = Regex("(?<!\\d)\\d{15}(?!\\d)")
 
     /** 17 знаков VIN (без I/O/Q), хотя бы одна буква и одна цифра; только верхний регистр. */
     private val VIN_LIKE = Regex("(?<![A-Z0-9])(?=[A-HJ-NPR-Z0-9]*[A-HJ-NPR-Z])(?=[A-HJ-NPR-Z0-9]*[0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Z0-9])")
@@ -332,9 +336,30 @@ object DiagBundle {
             s = s.replace(raw, masked, ignoreCase = true)
         }
         s = SERIAL_KEY.replace(s) { it.groupValues[1] + masked }
+        s = USB_SERIAL_KEY.replace(s) { it.groupValues[1] + masked }
+        s = SERIAL_LABEL.replace(s) { it.groupValues[1] + masked }
+        s = IMEI_LABEL.replace(s) { it.groupValues[1] + masked }
+        s = IMEI_LIKE.replace(s) { if (luhn(it.value)) masked else it.value }
         s = VIN_KEY.replace(s) { "${it.groupValues[1]}\"$masked\"" }
         s = VIN_LIKE.replace(s, masked)
         return s
+    }
+
+    /** IMEI — 15 цифр с контрольной суммой Луна; обычные длинные числа не трогаем. */
+    internal fun luhn(digits: String): Boolean {
+        var sum = 0
+        var double = false
+        for (c in digits.reversed()) {
+            var d = c - '0'
+            if (d !in 0..9) return false
+            if (double) {
+                d *= 2
+                if (d > 9) d -= 9
+            }
+            sum += d
+            double = !double
+        }
+        return sum % 10 == 0
     }
 
     /** Готовый текст → файл пакета, сразу обезличенный; у «Диагностики» — со сводкой [ScreenDiag] в начале. Ошибка записи — наружу. */

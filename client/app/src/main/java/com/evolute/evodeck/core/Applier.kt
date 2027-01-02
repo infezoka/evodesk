@@ -2,6 +2,7 @@ package com.evolute.evodeck.core
 
 import android.content.Context
 import com.evolute.evodeck.feature.Feature
+import java.io.File
 import java.io.IOException
 
 /** Общее место применения фичи — используют и дашборд, и внешний API. */
@@ -26,6 +27,10 @@ object Applier {
     fun shell(ctx: Context, cmd: String, deadline: Deadline = Deadline.NONE): String =
         client(ctx).shell(deadline, cmd)
 
+    /** Передать файл на устройство под root без передачи содержимого в argv shell. */
+    fun pushFile(ctx: Context, local: File, remote: String, mode: Int, deadline: Deadline = Deadline.NONE): String? =
+        client(ctx).ensureAdb(deadline).pushError(local, remote, mode)
+
     /** Проверка, что root-ADB поднимается (preflight). */
     fun adbReady(ctx: Context, deadline: Deadline = Deadline.NONE): Boolean = runCatching {
         client(ctx).ensureAdb(deadline)
@@ -49,6 +54,10 @@ object Applier {
         }
         // Обложка трека на приборке: штатная карточка media.listen через нативный хук (CoverBridge).
         if (feature.id == CoverBridge.FEATURE_ID) return CoverBridge.apply(ctx, on)
+        // USB-модем: тумблер хранит enabled в features/f_modem, обвязка — evo-modem-apply.sh.
+        if (feature.id == com.evolute.evodeck.core.modem.ModemStore.FEATURE_ID) {
+            return com.evolute.evodeck.core.modem.ModemController.applyToggle(ctx, on, deadline)
+        }
         // AVAS: вендорные ключи Settings.Global + HIDL setAvasMode (AvasBridge).
         if (feature.id == com.evolute.evodeck.core.avas.AvasBridge.FEATURE_ID) {
             return com.evolute.evodeck.core.avas.AvasBridge.apply(ctx, on)

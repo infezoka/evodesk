@@ -3,6 +3,8 @@
 gradlew text eol=lf
 *.js text eol=lf
 *.json text eol=lf
+*.tsv text eol=lf
+*.py text eol=lf
 *.kt text eol=lf
 *.java text eol=lf
 *.md text eol=lf

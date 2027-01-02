@@ -85,6 +85,18 @@ object FeatureCatalog {
         // Функции каталога — все на агентах и скриптах EvoDeck.
         act("weather_location", S_SERVICE, "Погода: координаты",
             "Широта и долгота для карточки", risk = Risk.SAFE),
+        tgl(com.evolute.evodeck.core.modem.ModemStore.FEATURE_ID, S_SERVICE,
+            "USB-модем",
+            "Интернет через USB-модем 2G/3G/4G/LTE, резервный канал",
+            com.evolute.evodeck.core.modem.ModemController.APPLY_SCRIPT, listOf("on"), listOf("off"),
+            risk = Risk.CAUTION, requires = listOf("root ADB"),
+            rollback = "evo-modem-apply.sh off"),
+        act(com.evolute.evodeck.core.modem.ModemStore.SETTINGS_ID, S_SERVICE,
+            "Настройки USB-модема",
+            "APN, логин/пароль, дозвон, тип модема, статус"),
+        act(com.evolute.evodeck.core.modem.ModemStore.MESSAGES_ID, S_SERVICE,
+            "СМС и USSD",
+            "Входящие/исходящие SMS, USSD-запросы и ответы"),
         // Обход холодного старта ГУ на каждом ACC off: вендорный EVS/AIS не замерзает
         // (docs/COLD-REBOOT-DIAGNOSIS.md, «Обход без дилера»). По умолчанию выкл.
         tgl(ACC_CAMREST, S_SERVICE, "Сон без перезагрузки",
@@ -209,6 +221,7 @@ object FeatureCatalog {
         com.evolute.evodeck.core.InstallAllowBridge.FEATURE_ID to ("status-install_allow" to "on"),
         // dial_plus здесь нет намеренно: status-dial_plus переживает ребут, а хук — нет. Экран показывал
         // «вкл», когда настройка была выключена и сторож не работал.
-        "wheel_remap" to ("status-evo_keys" to "on")
+        "wheel_remap" to ("status-evo_keys" to "on"),
+        com.evolute.evodeck.core.modem.ModemStore.FEATURE_ID to ("status-modem" to "on")
     )
 }

@@ -66,6 +66,7 @@ static jclass g_cWMG = NULL;
 static jobject g_wmg = NULL;
 static jmethodID g_updateViewLayout = NULL;
 static jobject g_field_mViews = NULL;
+static jobject g_wmgLock = NULL;
 static jmethodID g_fieldGet = NULL;
 static jclass g_cList = NULL;
 static jmethodID g_listSize = NULL;
@@ -98,6 +99,7 @@ static void cleanup_java(JNIEnv *env) {
     if (g_handler) { (*env)->DeleteGlobalRef(env, g_handler); g_handler = NULL; }
     if (g_wmg) { (*env)->DeleteGlobalRef(env, g_wmg); g_wmg = NULL; }
     if (g_field_mViews) { (*env)->DeleteGlobalRef(env, g_field_mViews); g_field_mViews = NULL; }
+    if (g_wmgLock) { (*env)->DeleteGlobalRef(env, g_wmgLock); g_wmgLock = NULL; }
     if (g_cWMG) { (*env)->DeleteGlobalRef(env, (jobject)g_cWMG); g_cWMG = NULL; }
     if (g_cList) { (*env)->DeleteGlobalRef(env, (jobject)g_cList); g_cList = NULL; }
     if (g_cView) { (*env)->DeleteGlobalRef(env, (jobject)g_cView); g_cView = NULL; }
@@ -481,6 +483,26 @@ static int init_java(JNIEnv *env) {
         (*env)->DeleteLocalRef(env, syscl);
         return 0;
     }
+    // mLock: снимок mViews и обход окон делаем под тем же монитором, что и WindowManagerGlobal.
+    {
+        jstring lname = (*env)->NewStringUTF(env, "mLock");
+        jobject lfld = (m_getDeclaredField && lname)
+            ? (*env)->CallObjectMethod(env, g_cWMG, m_getDeclaredField, lname) : NULL;
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); lfld = NULL; }
+        if (lname) (*env)->DeleteLocalRef(env, lname);
+        if (lfld && m_setAccessible) {
+            (*env)->CallVoidMethod(env, lfld, m_setAccessible, JNI_TRUE);
+            clear_exc(env, "mLock setAccessible");
+            jobject lobj = (*env)->CallObjectMethod(env, lfld, g_fieldGet, g_wmg);
+            if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); lobj = NULL; }
+            if (lobj) {
+                g_wmgLock = (*env)->NewGlobalRef(env, lobj);
+                (*env)->DeleteLocalRef(env, lobj);
+            }
+        }
+        if (lfld) (*env)->DeleteLocalRef(env, lfld);
+        if (!g_wmgLock) lg("init: mLock unavailable");
+    }
 
     jclass cList = load_class(env, syscl, m_loadClass, "java/util/ArrayList");
     jclass cView = load_class(env, syscl, m_loadClass, "android/view/View");
@@ -535,6 +557,9 @@ static void JNICALL evo_native_run(JNIEnv *env, jclass clazz) {
     if ((*env)->PushLocalFrame(env, 64) != 0) return;
     int done = 0, changed = 0, total = -1, hidden = 0;
     char err[64] = "";
+    int locked = 0;
+    if (g_wmgLock && (*env)->MonitorEnter(env, g_wmgLock) == JNI_OK) locked = 1;
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     jobject views = (*env)->CallObjectMethod(env, g_field_mViews, g_fieldGet, g_wmg);
     if ((*env)->ExceptionCheck(env)) {
         (*env)->ExceptionClear(env);
@@ -577,13 +602,11 @@ static void JNICALL evo_native_run(JNIEnv *env, jclass clazz) {
                         (*env)->CallVoidMethod(env, g_wmg, g_updateViewLayout, v, lp);
                         if ((*env)->ExceptionCheck(env)) {
                             (*env)->ExceptionClear(env);
-                            if (g_setAlpha) {
-                                (*env)->CallVoidMethod(env, v, g_setAlpha, alpha);
-                                if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
-                            }
+                            (*env)->SetFloatField(env, lp, g_fAlpha, cur);
                             if (!err[0]) snprintf(err, sizeof(err), "update");
+                        } else {
+                            changed++;
                         }
-                        changed++;
                     }
                     if (hide && hide_view(env, v, &changed)) hidden++;
                     done++;
@@ -599,6 +622,10 @@ static void JNICALL evo_native_run(JNIEnv *env, jclass clazz) {
             (*env)->DeleteLocalRef(env, v);
         }
         (*env)->DeleteLocalRef(env, views);
+    }
+    if (locked) {
+        (*env)->MonitorExit(env, g_wmgLock);
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     }
     // Альфа к этому моменту уже обычная или затемнённая: полосы возвращаются без вспышки.
     if (!hide) hidden = restore_views(env, &changed);
@@ -650,11 +677,13 @@ static void *loop_thread(void *arg) {
     jsize n = 0;
     if (get_vms(&vm, 1, &n) != JNI_OK || !vm) { lg("thread no vm"); return NULL; }
     g_vm = vm;
+    int attached = 0;
     if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) {
         if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK || !env) {
             lg("thread attach failed");
             return NULL;
         }
+        attached = 1;
     }
 
     int ready = 0;
@@ -675,12 +704,16 @@ static void *loop_thread(void *arg) {
             }
         }
     }
-    if (!ready) return NULL;
+    if (!ready) {
+        if (attached) (*vm)->DetachCurrentThread(vm);
+        return NULL;
+    }
 
     int lastVal = -2;
     int lastHide = 0;
     long long hideUntil = 0;
     long long lastScanAt = 0;
+    long long lastModemTick = 0;
     // bar.dim читаем чаще heartbeat: полосы идут за overlay без заметного отставания.
     for (unsigned beat = 0; running; beat++) {
         if (beat % 4 == 0) write_alive();
@@ -719,6 +752,12 @@ static void *loop_thread(void *arg) {
             g_hide = hide;
             post = 1;
         }
+        // Индикатор модема читает tmpfs-состояние в Java-задаче; обновляем раз в секунду,
+        // даже если затемнение/скрытие полос не менялись.
+        if (!post && now - lastModemTick >= 1000) {
+            lastModemTick = now;
+            post = 1;
+        }
         if (post && g_ready && g_handler && g_task && g_post) {
             (*env)->CallBooleanMethod(env, g_handler, g_post, g_task);
             if ((*env)->ExceptionCheck(env)) {
@@ -728,6 +767,7 @@ static void *loop_thread(void *arg) {
         usleep(100000);
     }
     lg("thread exit");
+    if (attached) (*vm)->DetachCurrentThread(vm);
     return NULL;
 }
 

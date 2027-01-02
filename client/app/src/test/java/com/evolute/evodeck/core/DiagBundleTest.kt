@@ -130,6 +130,30 @@ class DiagBundleTest {
     }
 
     @Test
+    fun redactsUsbSerialNumberAndLuhnValidImei() {
+        val imei = "356938035643809"
+        val other = "123456789012345"
+        assertTrue(DiagBundle.luhn(imei))
+        val out = DiagBundle.redact(
+            "usb 1-1: SerialNumber: MODEM123\nimei=$imei other=$other\nserialno=OTHER99\n" +
+                "IMEI: 123456789012345 IMEISV: 1234567890123456 MEID: A0000012345678 Serial Number: ABC987",
+            listOf(vin), masked
+        )
+        assertFalse(out.contains("MODEM123"))
+        assertFalse(out.contains(imei))
+        assertTrue(out.contains("SerialNumber: $masked"))
+        assertTrue("не-Luhn число не трогаем", out.contains(other))
+        assertTrue(out.contains("serialno=$masked"))
+        assertTrue(out.contains("IMEI: $masked"))
+        assertTrue(out.contains("IMEISV: $masked"))
+        assertTrue(out.contains("MEID: $masked"))
+        assertTrue(out.contains("Serial Number: $masked"))
+        assertFalse(out.contains("1234567890123456"))
+        assertFalse(out.contains("A0000012345678"))
+        assertFalse(out.contains("ABC987"))
+    }
+
+    @Test
     fun unfinishedIdsCommandIsRejected() {
         assertEquals(null, DiagBundle.parseIds(""))
         assertEquals(null, DiagBundle.parseIds("$vin\n"))

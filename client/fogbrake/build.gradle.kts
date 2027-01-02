@@ -55,6 +55,9 @@ if (!releaseKeystoreReady) {
     )
 }
 
+// Динамический бюджет форков от числа ядер; :app и :sleepfix делят те же ядра.
+val testForks = (Runtime.getRuntime().availableProcessors() / 4).coerceAtLeast(1)
+
 android {
     namespace = "com.evolute.fogbrake"
     compileSdk = 34
@@ -113,6 +116,11 @@ android {
 
     androidResources {
         noCompress += "evo.dex"
+    }
+    testOptions {
+        unitTests.all {
+            it.maxParallelForks = testForks
+        }
     }
 }
 

@@ -84,6 +84,9 @@ object FeatureKeeper {
         // Затемнение полос SystemUI: если оно включено — хук поднимается/проверяется.
         runCatching { com.evolute.evodeck.core.dim.BarDim.ensureAsync(app) }
             .onFailure { Journal.err("bar_dim", it) }
+        // USB-модем: демон обвязки и хук значка (после ребута/перезапуска SystemUI).
+        runCatching { com.evolute.evodeck.core.modem.ModemController.ensureAsync(app) }
+            .onFailure { Journal.err("modem", it) }
         // Затемнение приборки: вернуть после смены режима езды.
         runCatching { com.evolute.evodeck.core.cluster.ClusterDimKeeper.start(app) }
             .onFailure { Journal.err("cluster_dim", it) }
@@ -245,6 +248,8 @@ object FeatureKeeper {
         // Полосы SystemUI: пока затемнение включено, раз в минуту проверяем/поднимаем хук
         // (после перезапуска SystemUI или пересоздания окон).
         runCatching { com.evolute.evodeck.core.dim.BarDim.ensureAsync(app) }
+        // USB-модем: демон обвязки и хук значка в SystemUI (после ребута/перезапуска SystemUI).
+        runCatching { com.evolute.evodeck.core.modem.ModemController.ensureAsync(app) }
         // Ускоритель карт: если после ребута ускорение не активировалось —
         // выставляем boot_count в его prefs и поднимаем watchdog/сервисы.
         if (prefs.getBoolean(com.evolute.evodeck.core.speedup.SpeedupKeep.PREF_KEY, true)) {

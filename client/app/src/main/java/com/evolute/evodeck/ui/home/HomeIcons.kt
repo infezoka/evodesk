@@ -119,5 +119,8 @@ internal fun featureIcon(id: String): EvoIcon? = when (id) {
     "seat_cards" -> EvoIcons.seatHeat3
     "scenes" -> EvoIcons.spark
     "trip_upload" -> EvoIcons.upload
+    com.evolute.evodeck.core.modem.ModemStore.FEATURE_ID -> EvoIcons.cellular
+    com.evolute.evodeck.core.modem.ModemStore.SETTINGS_ID -> EvoIcons.settings
+    com.evolute.evodeck.core.modem.ModemStore.MESSAGES_ID -> EvoIcons.message
     else -> null
 }
