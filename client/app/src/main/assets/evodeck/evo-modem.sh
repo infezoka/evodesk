@@ -1113,20 +1113,32 @@ em_scan_usb() {
         esac
         strong_hint=0
         case "$labels" in
-            *modem*|*wwan*|*lte*|*4g*|*3g*|*hilink*|*broadband*|*boardband*|*wcdma*|*gprs*|*umts*|*hsdpa*)
+            *modem*|*wwan*|*lte*|*4g*|*3g*|*hilink*|*broadband*|*boardband*|*wcdma*|*gprs*|*umts*|*hsdpa*|*mobile*|*connect*)
                 hint=1; strong_hint=1 ;;
         esac
         case "$labels" in
-            *huawei*|*qualcomm*|*quectel*|*fibocom*|*sierra*|*telit*|*simcom*|*zte*|*mobile*|*connect*)
+            *huawei*|*qualcomm*|*quectel*|*fibocom*|*sierra*|*telit*|*simcom*|*zte*)
                 hint=1 ;;
         esac
         em_profile_lookup "$vid" "$pid"
         _prof_rc=$?
         if [ "$_prof_rc" = "0" ]; then
-            if [ -z "${PROFILE_AT_IF:-}" ] && [ -z "${PROFILE_PPP_IF:-}" ] && \
-                { em_profile_has_quirk qualcomm-firehose || em_profile_has_quirk qualcomm-sahara; }; then
-                em_profile_reset
-                continue
+            if em_profile_has_quirk qualcomm-firehose || em_profile_has_quirk qualcomm-sahara; then
+                # Загрузчик (EDL) с тем же PID не должен приниматься за модем:
+                # оставляем только если устройство реально предъявляет AT/PPP-интерфейс профиля.
+                _ql_ok=0
+                for intf in "$node":*; do
+                    [ -r "$intf/bInterfaceNumber" ] || continue
+                    _ql_if=$(cat "$intf/bInterfaceNumber" 2>/dev/null || true)
+                    if [ -n "$_ql_if" ] && { [ "$_ql_if" = "${PROFILE_AT_IF:-}" ] || [ "$_ql_if" = "${PROFILE_PPP_IF:-}" ]; }; then
+                        _ql_ok=1
+                        break
+                    fi
+                done
+                if [ "$_ql_ok" = "0" ]; then
+                    em_profile_reset
+                    continue
+                fi
             fi
             if em_profile_device_ignored; then
                 USB_IGNORED=1

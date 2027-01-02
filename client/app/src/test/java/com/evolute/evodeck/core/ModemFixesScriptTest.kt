@@ -51,7 +51,7 @@ class ModemFixesScriptTest {
         return PosixShell.eval(s.parentFile!!, "EVOMOD_SOURCE_ONLY=1; . '${PosixShell.path(s)}'; $code")
     }
 
-    private fun usbDevice(name: String, vid: String, pid: String, ifaceClass: String, product: String = "") {
+    private fun usbDevice(name: String, vid: String, pid: String, ifaceClass: String, product: String = "", ifnum: String = "00") {
         val base = File(tmp.root, "sysusb").apply { mkdirs() }
         val dev = File(base, name).apply { mkdirs() }
         File(dev, "idVendor").writeText(vid)
@@ -59,6 +59,7 @@ class ModemFixesScriptTest {
         if (product.isNotEmpty()) File(dev, "product").writeText(product)
         val intf = File(base, "$name:1.0").apply { mkdirs() }
         File(intf, "bInterfaceClass").writeText(ifaceClass)
+        File(intf, "bInterfaceNumber").writeText(ifnum)
     }
 
     private fun fakeCurl(name: String, body: String): Pair<File, File> {
@@ -215,11 +216,38 @@ class ModemFixesScriptTest {
     }
 
     @Test
-    fun scanFamilyModemStillWorksForKnownZteFamily() {
+    fun scanExactProfileModemIsKnown() {
         usbDevice("1-1", "19d2", "1405", "02", "ZXIC Mobile Boardband")
         val r = eval("em_scan_usb; echo rc=\$? known=\$USB_KNOWN vid=\$USB_VENDOR pid=\$USB_PRODUCT")
         assertEquals(r.out, 0, r.code)
         assertTrue(r.out, r.out.contains("rc=0 known=1 vid=19d2 pid=1405"))
+    }
+
+    @Test
+    fun scanFamilyWildcardWithModemLabelIsKnown() {
+        usbDevice("1-1", "19d2", "ffff", "02", "ZTE Mobile Broadband")
+        val r = eval("em_scan_usb; echo rc=\$? known=\$USB_KNOWN vid=\$USB_VENDOR pid=\$USB_PRODUCT")
+        assertEquals(r.out, 0, r.code)
+        assertTrue(r.out, r.out.contains("rc=0 known=1 vid=19d2 pid=ffff"))
+    }
+
+    @Test
+    fun scanFamilyWildcardWithMobileLabelIsKnown() {
+        usbDevice("1-1", "19d2", "ffff", "ff", "HUAWEI Mobile")
+        val r = eval("em_scan_usb; echo rc=\$? known=\$USB_KNOWN vid=\$USB_VENDOR pid=\$USB_PRODUCT")
+        assertEquals(r.out, 0, r.code)
+        assertTrue(r.out, r.out.contains("rc=0 known=1 vid=19d2 pid=ffff"))
+    }
+
+    @Test
+    fun scanFirehoseLoaderInterfaceIsSkippedButModemInterfaceKept() {
+        usbDevice("1-1", "1508", "1001", "ff", "Qualcomm HS-USB QDLoader 9008", "00")
+        val loader = eval("em_scan_usb; echo rc=\$? known=\$USB_KNOWN")
+        assertEquals(loader.out, 0, loader.code)
+        assertTrue("устройство загрузчика с if 00 не модем: ${loader.out}", loader.out.contains("rc=1 known=0"))
+        File(tmp.root, "sysusb/1-1:1.0/bInterfaceNumber").writeText("01")
+        val modem = eval("em_scan_usb; echo rc=\$? known=\$USB_KNOWN")
+        assertTrue("интерфейс 01 профиля — модем: ${modem.out}", modem.out.contains("rc=0 known=1"))
     }
 
     @Test
@@ -334,8 +362,10 @@ class ModemFixesScriptTest {
 
     @Test
     fun atSignalProbePicksFreePortAndParsesCsqCops() {
-        val d1 = File(tmp.root, "devttyUSB0").apply { writeText("x") }
-        val d2 = File(tmp.root, "devttyUSB4").apply { writeText("x") }
+        File(tmp.root, "devttyUSB0").writeText("x")
+        File(tmp.root, "devttyUSB4").writeText("x")
+        val d1 = "$root/devttyUSB0"
+        val d2 = "$root/devttyUSB4"
         val r = eval(
             "em_lock() { return 0; }; em_unlock() { :; }; " +
                 "em_dev_belongs_usb() { return 0; }; em_active_present() { return 0; }; " +
