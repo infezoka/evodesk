@@ -232,11 +232,19 @@ class ModemFixesScriptTest {
     }
 
     @Test
-    fun scanFamilyWildcardWithMobileLabelIsKnown() {
-        usbDevice("1-1", "19d2", "ffff", "ff", "HUAWEI Mobile")
+    fun scanFamilyWildcardWithMobileLabelAndCdcIsKnown() {
+        usbDevice("1-1", "19d2", "ffff", "02", "HUAWEI Mobile")
         val r = eval("em_scan_usb; echo rc=\$? known=\$USB_KNOWN vid=\$USB_VENDOR pid=\$USB_PRODUCT")
         assertEquals(r.out, 0, r.code)
         assertTrue(r.out, r.out.contains("rc=0 known=1 vid=19d2 pid=ffff"))
+    }
+
+    @Test
+    fun scanFamilyPhoneWithMobileLabelMtpIsNotKnown() {
+        usbDevice("1-1", "12d1", "107e", "ff", "HUAWEI Mobile")
+        val r = eval("em_scan_usb; echo rc=\$? known=\$USB_KNOWN vid=\$USB_VENDOR")
+        assertEquals(r.out, 0, r.code)
+        assertTrue(r.out, r.out.contains("rc=1 known=0 vid="))
     }
 
     @Test

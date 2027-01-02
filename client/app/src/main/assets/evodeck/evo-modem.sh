@@ -1112,9 +1112,14 @@ em_scan_usb() {
             *android*|*iphone*|*smartphone*|*"cell phone"*|*phone*|*galaxy*|*pixel*|*redmi*|*poco*|*vivo*|*oppo*|*realme*|*oneplus*) continue ;;
         esac
         strong_hint=0
+        mid_hint=0
         case "$labels" in
-            *modem*|*wwan*|*lte*|*4g*|*3g*|*hilink*|*broadband*|*boardband*|*wcdma*|*gprs*|*umts*|*hsdpa*|*mobile*|*connect*)
+            *modem*|*wwan*|*lte*|*4g*|*3g*|*hilink*|*broadband*|*boardband*|*wcdma*|*gprs*|*umts*|*hsdpa*)
                 hint=1; strong_hint=1 ;;
+        esac
+        case "$labels" in
+            *mobile*|*connect*)
+                hint=1; mid_hint=1 ;;
         esac
         case "$labels" in
             *huawei*|*qualcomm*|*quectel*|*fibocom*|*sierra*|*telit*|*simcom*|*zte*)
@@ -1150,11 +1155,12 @@ em_scan_usb() {
         if [ "$_prof_rc" = "0" ]; then
             if [ "${PROFILE_MATCH:-}" = "exact" ]; then
                 known=1
-            elif [ "$strong_hint" = "1" ]; then
+            elif [ "$strong_hint" = "1" ] || { [ "$mid_hint" = "1" ] && [ "$cdc" = "1" ]; }; then
                 # Семейный wildcard (например, 19d2 * / 12d1 *) достаточен только
-                # при явной модемной метке (modem/broadband/wwan/...): телефоны
-                # того же вендора (в т.ч. RNDIS-модем телефона) так модемом не
-                # становятся; остальные подтверждаются AT-сигнатурой.
+                # при явной модемной метке (modem/broadband/wwan/...), а для общих
+                # слов mobile/connect — ещё и при CDC-интерфейсе: телефоны того же
+                # вендора с ADB/MTP так модемом не становятся; остальные
+                # подтверждаются AT-сигнатурой.
                 known=1
             fi
         fi
