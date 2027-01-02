@@ -729,11 +729,20 @@ $u2"
     )
 }
 
+em_ps_wide_args() {
+    # toybox ps может обрезать ARGS по ширине; -w (если поддерживается) шире.
+    ps -A -w -o ARGS 2>/dev/null || ps -A -o ARGS 2>/dev/null
+}
+
+em_ps_wide_pid_args() {
+    ps -A -w -o PID,ARGS 2>/dev/null || ps -A -o PID,ARGS 2>/dev/null
+}
+
 em_pppd_alive() {
     # Читаем argv через ps, а не /proc/*/cmdline: чтение cmdline исчезающего
     # процесса на Android может зависнуть и остановить демон.
-    ps -A -o ARGS 2>/dev/null | awk -v opts="${PPP_OPTS:-}" -v at="${ST_ATPORT:-}" '
-        $1 == "pppd" {
+    em_ps_wide_args | awk -v opts="${PPP_OPTS:-}" -v at="${ST_ATPORT:-}" '
+        $1 ~ /(^|\/)pppd$/ {
             if ((opts == "" && at == "") || (opts != "" && index($0, opts) > 0) || (at != "" && index($0, at) > 0)) found=1
         }
         END { exit(found ? 0 : 1) }
@@ -743,8 +752,8 @@ em_pppd_alive() {
 em_port_busy() {
     _pb_target=$1
     [ -n "$_pb_target" ] || return 1
-    ps -A -o ARGS 2>/dev/null | awk -v t="$_pb_target" '
-        $1 == "pppd" {
+    em_ps_wide_args | awk -v t="$_pb_target" '
+        $1 ~ /(^|\/)pppd$/ {
             if (index($0, t) > 0) found=1
         }
         END { exit(found ? 0 : 1) }
@@ -1980,9 +1989,9 @@ em_ppp_await_ip() {
 }
 
 em_stop_pppd() {
-    _pids=$(ps -A -o PID,ARGS 2>/dev/null | awk -v opts="${PPP_OPTS:-}" -v at="${ST_ATPORT:-}" '
-        $2 == "pppd" {
-            if ((opts != "" && index($0, opts) > 0) || (at != "" && index($0, at) > 0)) print $1
+    _pids=$(em_ps_wide_pid_args | awk -v opts="${PPP_OPTS:-}" -v at="${ST_ATPORT:-}" '
+        $2 ~ /(^|\/)pppd$/ {
+            if ((opts == "" && at == "") || (opts != "" && index($0, opts) > 0) || (at != "" && index($0, at) > 0)) print $1
         }')
     [ -n "$_pids" ] || return 0
     for _p in $_pids; do kill "$_p" 2>/dev/null || true; done
