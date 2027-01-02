@@ -434,12 +434,15 @@ class ModemFixesScriptTest {
 
     @Test
     fun pppdHelpersUsePsWithoutReadingProcCmdline() {
-        val bin = File(tmp.root, "psbin").apply { mkdirs() }
-        val rawFile = File(tmp.root, "ps-raw.txt")
-        val ps = File(bin, "ps")
+        File(tmp.root, "psbin").mkdirs()
+        val bin = "$root/psbin"
+        File(tmp.root, "ps-raw.txt").writeText("")
+        val rawFile = "$root/ps-raw.txt"
+        val ps = File(tmp.root, "psbin/ps")
         ps.writeText(
             "#!/bin/sh\n" +
                 "if [ -n \"\$FAKE_FILE\" ]; then cat \"\$FAKE_FILE\"; exit 0; fi\n" +
+                "if [ -n \"\$FAKE_W_FAIL\" ]; then case \" \$* \" in *\" -w \"*) exit 1 ;; esac; fi\n" +
                 "case \" \$* \" in\n" +
                 "  *\" PID,ARGS \"*) printf '2147483647 %s file %s %s 115200\\n' \"\${FAKE_CMD:-pppd}\" \"\$FAKE_OPTS\" \"\$FAKE_AT\" ;;\n" +
                 "  *) if [ -n \"\$FAKE_NONE\" ]; then printf 'sh /x\\n'; else printf '%s file %s %s 115200\\n' \"\${FAKE_CMD:-pppd}\" \"\$FAKE_OPTS\" \"\$FAKE_AT\"; fi ;;\n" +
@@ -453,6 +456,7 @@ class ModemFixesScriptTest {
                 "fakerun em_port_busy /dev/ttyUSB1; echo busy1=\$?; " +
                 "PATH='$bin':\$PATH FAKE_NONE=1 FAKE_FILE= FAKE_CMD= PPP_OPTS=/opts ST_ATPORT=/dev/ttyUSB0 em_pppd_alive; echo none=\$?; " +
                 "PATH='$bin':\$PATH FAKE_NONE= FAKE_FILE= FAKE_CMD=/system/bin/pppd FAKE_OPTS=/opts FAKE_AT=/dev/ttyUSB0 PPP_OPTS=/opts ST_ATPORT=/dev/ttyUSB0 em_pppd_alive; echo abs=\$?; " +
+                "PATH='$bin':\$PATH FAKE_W_FAIL=1 FAKE_NONE= FAKE_FILE= FAKE_CMD= FAKE_OPTS=/opts FAKE_AT=/dev/ttyUSB0 PPP_OPTS=/opts ST_ATPORT=/dev/ttyUSB0 em_pppd_alive; echo wfallback=\$?; " +
                 "printf 'pppd file /opts /dev/other 115200\\n' > '$rawFile'; " +
                 "PATH='$bin':\$PATH FAKE_FILE='$rawFile' PPP_OPTS=/opts ST_ATPORT=/dev/ttyUSB0 em_pppd_alive; echo optsonly=\$?; " +
                 "printf 'pppd file /x /dev/other 115200\\n' > '$rawFile'; " +
@@ -461,11 +465,15 @@ class ModemFixesScriptTest {
                 "printf 'sh /x\\n' > '$rawFile'; killcalls=0; kill() { killcalls=\$((killcalls+1)); echo \"KILL \$*\"; }; " +
                 "PATH='$bin':\$PATH FAKE_FILE='$rawFile' PPP_OPTS=/opts ST_ATPORT=/dev/ttyUSB0 em_stop_pppd; echo nopid=\$?:\$killcalls; " +
                 "printf '2147483641 pppd file /opts /dev/ttyUSB0 115200\\n2147483642 pppd file /opts /dev/ttyUSB1 115200\\n' > '$rawFile'; " +
-                "PATH='$bin':\$PATH FAKE_FILE='$rawFile' PPP_OPTS=/opts ST_ATPORT=/dev/ttyUSB0 em_stop_pppd; echo stop2=\$?:\$killcalls; " +
+                "PATH='$bin':\$PATH FAKE_W_FAIL=1 FAKE_FILE='$rawFile' PPP_OPTS=/opts ST_ATPORT=/dev/ttyUSB0 em_stop_pppd; echo stop2=\$?:\$killcalls; " +
                 "printf '2147483643 pppd file /x /y 115200\\n' > '$rawFile'; " +
                 "PATH='$bin':\$PATH FAKE_FILE='$rawFile' PPP_OPTS= ST_ATPORT= em_stop_pppd; echo emptycrit=\$?:\$killcalls; " +
-                "printf 'pppd file /opts /dev/ttyUSB0 115200\\n' > '$rawFile'; " +
-                "PATH='$bin':\$PATH FAKE_FILE='$rawFile' FAKE_OPTS=/opts FAKE_AT=/dev/ttyUSB0 PPP_OPTS=/opts ST_ATPORT=/dev/ttyUSB0 em_stop_pppd; echo stop=\$?"
+                "printf 'pppd file /x /y 115200\\n' > '$rawFile'; " +
+                "PATH='$bin':\$PATH FAKE_FILE='$rawFile' PPP_OPTS= ST_ATPORT= em_pppd_alive; echo emptyalive=\$?; " +
+                "printf 'sh /x\\n' > '$rawFile'; " +
+                "PATH='$bin':\$PATH FAKE_FILE='$rawFile' PPP_OPTS= ST_ATPORT= em_pppd_alive; echo emptyalive_none=\$?; " +
+                "printf '2147483645 pppd file /opts /dev/ttyUSB0 115200\\n' > '$rawFile'; " +
+                "PATH='$bin':\$PATH FAKE_FILE='$rawFile' FAKE_OPTS=/opts FAKE_AT=/dev/ttyUSB0 PPP_OPTS=/opts ST_ATPORT=/dev/ttyUSB0 em_stop_pppd; echo stop=\$?:\$killcalls"
         )
         assertEquals(r.out, 0, r.code)
         assertTrue(r.out, r.out.contains("alive=0"))
@@ -473,6 +481,9 @@ class ModemFixesScriptTest {
         assertTrue(r.out, r.out.contains("busy1=1"))
         assertTrue(r.out, r.out.contains("none=1"))
         assertTrue("pppd с абсолютным путём: ${r.out}", r.out.contains("abs=0"))
+        assertTrue("откат без -w: ${r.out}", r.out.contains("wfallback=0"))
+        assertTrue("alive с пустыми критериями: ${r.out}", r.out.contains("emptyalive=0"))
+        assertTrue("alive без pppd при пустых критериях: ${r.out}", r.out.contains("emptyalive_none=1"))
         assertTrue("совпадение только по PPP_OPTS: ${r.out}", r.out.contains("optsonly=0"))
         assertTrue("чужой порт при заданном PPP_OPTS: ${r.out}", r.out.contains("atmiss=1"))
         assertTrue("совпадение только по ST_ATPORT: ${r.out}", r.out.contains("atonly=0"))
@@ -480,6 +491,8 @@ class ModemFixesScriptTest {
         assertTrue("остановка двух pppd: ${r.out}", r.out.contains("stop2=0:2"))
         assertTrue("пустые критерии останавливают pppd: ${r.out}", r.out.contains("emptycrit=0:3"))
         assertTrue("остановка pppd по ps: ${r.out}", r.out.contains("KILL 2147483641"))
+        assertTrue("финальный stop (откат -w, PID-режим): ${r.out}", r.out.contains("stop=0:4"))
+        assertTrue("финальный stop убил 2147483645: ${r.out}", r.out.contains("KILL 2147483645"))
         val badLines = asset("evo-modem.sh").readText().lines().filter {
             !it.trimStart().startsWith("#") && it.contains("/proc/") && it.contains("cmdline")
         }
