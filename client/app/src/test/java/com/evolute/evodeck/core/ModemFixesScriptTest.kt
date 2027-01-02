@@ -433,6 +433,36 @@ class ModemFixesScriptTest {
     }
 
     @Test
+    fun pppdHelpersUsePsWithoutReadingProcCmdline() {
+        val bin = File(tmp.root, "psbin").apply { mkdirs() }
+        val ps = File(bin, "ps")
+        ps.writeText(
+            "#!/bin/sh\n" +
+                "case \" \$* \" in\n" +
+                "  *\" PID,ARGS \"*) printf '999999 pppd file %s %s 115200\\n' \"\$FAKE_OPTS\" \"\$FAKE_AT\" ;;\n" +
+                "  *) if [ -n \"\$FAKE_NONE\" ]; then printf 'sh /x\\n'; else printf 'pppd file %s %s 115200\\n' \"\$FAKE_OPTS\" \"\$FAKE_AT\"; fi ;;\n" +
+                "esac\n"
+        )
+        ps.setExecutable(true)
+        val r = eval(
+            "fakerun() { PATH='$bin':\$PATH FAKE_OPTS=/opts FAKE_AT=/dev/ttyUSB0 PPP_OPTS=/opts ST_ATPORT=/dev/ttyUSB0 \"\$@\"; }; " +
+                "fakerun em_pppd_alive; echo alive=\$?; " +
+                "fakerun em_port_busy /dev/ttyUSB0; echo busy0=\$?; " +
+                "fakerun em_port_busy /dev/ttyUSB1; echo busy1=\$?; " +
+                "PATH='$bin':\$PATH FAKE_NONE=1 PPP_OPTS=/opts ST_ATPORT=/dev/ttyUSB0 em_pppd_alive; echo none=\$?; " +
+                "kill() { echo \"KILL \$*\"; }; " +
+                "PATH='$bin':\$PATH FAKE_OPTS=/opts FAKE_AT=/dev/ttyUSB0 PPP_OPTS=/opts ST_ATPORT=/dev/ttyUSB0 em_stop_pppd; echo stop=\$?"
+        )
+        assertEquals(r.out, 0, r.code)
+        assertTrue(r.out, r.out.contains("alive=0"))
+        assertTrue(r.out, r.out.contains("busy0=0"))
+        assertTrue(r.out, r.out.contains("busy1=1"))
+        assertTrue(r.out, r.out.contains("none=1"))
+        assertTrue("остановка pppd по ps: ${r.out}", r.out.contains("KILL 999999"))
+        assertFalse("нет чтения /proc/*/cmdline", asset("evo-modem.sh").readText().contains("/proc/[0-9]*"))
+    }
+
+    @Test
     fun adaptiveWaitUsesFastWindowAndFailures() {
         val r = eval(
             "CHECK_FAST=3; CHECK_SLOW=15; FAST_WINDOW=60; " +

@@ -730,28 +730,25 @@ $u2"
 }
 
 em_pppd_alive() {
-    for proc in /proc/[0-9]*; do
-        [ -r "$proc/cmdline" ] || continue
-        cli=$(tr '\000' ' ' 2>/dev/null < "$proc/cmdline") || continue
-        case "$cli" in
-            *pppd*"${PPP_OPTS:-/nonexistent}"*) return 0 ;;
-        esac
-        if [ -n "${ST_ATPORT:-}" ]; then
-            case "$cli" in *pppd*"$ST_ATPORT"*) return 0 ;; esac
-        fi
-    done
-    return 1
+    # Читаем argv через ps, а не /proc/*/cmdline: чтение cmdline исчезающего
+    # процесса на Android может зависнуть и остановить демон.
+    ps -A -o ARGS 2>/dev/null | awk -v opts="${PPP_OPTS:-}" -v at="${ST_ATPORT:-}" '
+        $1 == "pppd" {
+            if ((opts == "" && at == "") || (opts != "" && index($0, opts) > 0) || (at != "" && index($0, at) > 0)) found=1
+        }
+        END { exit(found ? 0 : 1) }
+    '
 }
 
 em_port_busy() {
-    pidof pppd >/dev/null 2>&1 || return 1
-    target=$1
-    for proc in /proc/[0-9]*; do
-        [ -r "$proc/cmdline" ] || continue
-        cli=$(tr '\000' ' ' < "$proc/cmdline" 2>/dev/null)
-        case "$cli" in *pppd*"$target"*) return 0 ;; esac
-    done
-    return 1
+    _pb_target=$1
+    [ -n "$_pb_target" ] || return 1
+    ps -A -o ARGS 2>/dev/null | awk -v t="$_pb_target" '
+        $1 == "pppd" {
+            if (index($0, t) > 0) found=1
+        }
+        END { exit(found ? 0 : 1) }
+    '
 }
 
 em_at_ready() {
@@ -1983,18 +1980,10 @@ em_ppp_await_ip() {
 }
 
 em_stop_pppd() {
-    _pids=
-    for proc in /proc/[0-9]*; do
-        [ -r "$proc/cmdline" ] || continue
-        cli=$(tr '\000' ' ' 2>/dev/null < "$proc/cmdline") || continue
-        case "$cli" in *pppd*) ;; *) continue ;; esac
-        _match=0
-        if [ -n "${ST_ATPORT:-}" ]; then
-            case "$cli" in *"$ST_ATPORT"*) _match=1 ;; esac
-        fi
-        case "$cli" in *"$PPP_OPTS"*) _match=1 ;; esac
-        [ "$_match" = "1" ] && _pids="$_pids ${proc##*/}"
-    done
+    _pids=$(ps -A -o PID,ARGS 2>/dev/null | awk -v opts="${PPP_OPTS:-}" -v at="${ST_ATPORT:-}" '
+        $2 == "pppd" {
+            if ((opts != "" && index($0, opts) > 0) || (at != "" && index($0, at) > 0)) print $1
+        }')
     [ -n "$_pids" ] || return 0
     for _p in $_pids; do kill "$_p" 2>/dev/null || true; done
     _tries=0
