@@ -1283,6 +1283,12 @@ class DashboardActivity : ComponentActivity() {
             "wheel_keys" -> startActivity(
                 com.evolute.evodeck.ui.wheel.WheelKeysActivity.intent(this)
             )
+            com.evolute.evodeck.core.modem.ModemStore.SETTINGS_ID -> startActivity(
+                com.evolute.evodeck.ui.modem.ModemSettingsActivity.intent(this)
+            )
+            com.evolute.evodeck.core.modem.ModemStore.MESSAGES_ID -> startActivity(
+                com.evolute.evodeck.ui.modem.ModemMessagingActivity.intent(this)
+            )
             "security" -> securityDialog()
             "logs" -> logsDialog()
             "thanks" -> openThanks()
@@ -2918,7 +2924,8 @@ class DashboardActivity : ComponentActivity() {
                 "На сервер логов EvoDeck уйдут журналы EvoDeck (journal, boots, keeper, мосты, " +
                     "последний краш, снимок vehicle.json), хвосты логов хуков обложки/полос и демона " +
                     "климата и агента кнопок руля, crash-buffer logcat, свежий tombstone, сведения о сборке/прошивке, " +
-                    "APK media.listen/SystemUI (если каждый ≤32 МБ) и короткий хвост logcat/dmesg. " +
+                    "APK media.listen/SystemUI (если каждый ≤32 МБ), модемная диагностика (USB/AT/PPP-логи и " +
+                    "настройки без логина/пароля) и короткий хвост logcat/dmesg. " +
                     "В них могут быть названия приложений, уведомления, стек-трейсы и обрывки системных журналов. " +
                     "VIN и серийный номер заменяются случайным кодом."
             )

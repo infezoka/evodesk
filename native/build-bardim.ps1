@@ -53,12 +53,12 @@ Remove-Item (Join-Path $out "classes.dex") -Force -ErrorAction SilentlyContinue
 
 Write-Host "javac..."
 $ErrorActionPreference = "Continue"
-& javac -encoding UTF-8 -source 17 -target 17 -classpath $androidJar -d $out (Join-Path $src "EvoBarDimTask.java") 2>&1 | Out-Host
+& javac -encoding UTF-8 -source 17 -target 17 -classpath $androidJar -d $out (Get-ChildItem $src -Filter *.java | ForEach-Object { $_.FullName }) 2>&1 | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "javac failed ($LASTEXITCODE)" }
 
 Write-Host "d8..."
 # В исходнике несколько классов: в dex идут все.
-$classes = @(Get-ChildItem $out -Filter "EvoBarDim*.class" -File | ForEach-Object { $_.FullName })
+$classes = @(Get-ChildItem $out -Filter "Evo*.class" -File | ForEach-Object { $_.FullName })
 & $d8 --min-api 26 --output $out @classes 2>&1 | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "d8 failed ($LASTEXITCODE)" }
 $dex = Join-Path $out "classes.dex"

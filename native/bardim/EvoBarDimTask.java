@@ -45,6 +45,11 @@ public final class EvoBarDimTask implements Runnable {
         } catch (Throwable t) {
             nativeLog("tint failed: " + t);
         }
+        try {
+            EvoModemBar.apply();
+        } catch (Throwable t) {
+            nativeLog("modem bar failed: " + t);
+        }
     }
 }
 
@@ -197,7 +202,11 @@ final class EvoBarDimTint {
         if (!target(lp) || android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) return;
         int p = EvoBarDimTask.nativeTint();
         Integer was = DONE.get(v);
-        if ((was == null ? 0 : was) == p) return;
+        if ((was == null ? 0 : was) == p) {
+            if (p <= 0 || v.getLayerType() == View.LAYER_TYPE_HARDWARE) return;
+            // SystemUI сбросил слой — накладываем заново.
+            DONE.remove(v);
+        }
         // Свой слой у корня окна - не наш, не перебиваем.
         if (was == null && v.getLayerType() != View.LAYER_TYPE_NONE) return;
         if (p <= 0) {

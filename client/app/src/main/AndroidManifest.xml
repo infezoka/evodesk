@@ -122,6 +122,16 @@
             android:exported="true" />
 
         <activity
+            android:name=".ui.modem.ModemSettingsActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode|keyboard|keyboardHidden|fontScale" />
+
+        <activity
+            android:name=".ui.modem.ModemMessagingActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode|keyboard|keyboardHidden|fontScale" />
+
+        <activity
             android:name=".ui.files.FilesActivity"
             android:exported="false" />
 
