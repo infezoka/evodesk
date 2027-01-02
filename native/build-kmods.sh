@@ -21,10 +21,11 @@
 # Параметры (окружение):
 #   REPO_ROOT        корень репозитория EvoDeck (по умолчанию .. от каталога скрипта)
 #   OUT_DIR          куда складывать .ko (по умолчанию $REPO_ROOT/client/app/src/main/assets/evodeck)
-#   WORK_DIR         рабочий каталог (по умолчанию /tmp/kilo/kmod-work)
+#   WORK_DIR         рабочий каталог (по умолчанию ${TMPDIR:-/tmp}/evodeck-kmod-build)
 #   KDIR             каталог дерева ядра (по умолчанию $WORK_DIR/kernel)
 #   KERNEL_URL       URL дерева ядра
-#   KERNEL_TAG       тег/ревизия дерева ядра
+#   KERNEL_TAG       тег дерева ядра
+#   KERNEL_COMMIT    ожидаемый коммит тега (проверяется)
 #   CONFIG_GZ        gzip-конфиг ядра (по умолчанию $SCRIPT_DIR/kmod/device.config.gz)
 #   SYMVERS          oem.symvers (по умолчанию $SCRIPT_DIR/kmod/oem.symvers)
 #   TOOLCHAIN_BIN    каталог bin тулчейна clang-11 (если уже есть)
@@ -40,6 +41,7 @@ WORK_DIR=${WORK_DIR:-${TMPDIR:-/tmp}/evodeck-kmod-build}
 KDIR=${KDIR:-$WORK_DIR/kernel}
 KERNEL_URL=${KERNEL_URL:-https://git.codelinaro.org/clo/la/kernel/msm-5.4.git}
 KERNEL_TAG=${KERNEL_TAG:-LA.AU.1.3.2.r2-03600-sa8155_gvmq.0}
+KERNEL_COMMIT=${KERNEL_COMMIT:-8d398faabff811cc7e9a4b6fa93f2defe265dcb8}
 LOCALVERSION_TAIL=${LOCALVERSION_TAIL:--g310fb9b27fcd-dirty}
 CONFIG_GZ=${CONFIG_GZ:-$SCRIPT_DIR/kmod/device.config.gz}
 SYMVERS=${SYMVERS:-$SCRIPT_DIR/kmod/oem.symvers}
@@ -63,8 +65,15 @@ if [ -z "${TOOLCHAIN_BIN:-}" ]; then
 		log "скачивание clang-r383902b: $CLANG_URL"
 		mkdir -p "$WORK_DIR/clang" "$WORK_DIR/dl"
 		tar_gz="$WORK_DIR/dl/clang-r383902b.tar.gz"
-		[ -f "$tar_gz" ] || curl -fsSL --retry 3 -o "$tar_gz" "$CLANG_URL"
-		tar -xzf "$tar_gz" -C "$WORK_DIR/clang"
+		if [ ! -s "$tar_gz" ]; then
+			part="$tar_gz.part"
+			rm -f "$part"
+			curl -fsSL --retry 3 -o "$part" "$CLANG_URL" || { rm -f "$part"; die "не удалось скачать clang"; }
+			[ -s "$part" ] || { rm -f "$part"; die "пустой архив clang"; }
+			mv -f "$part" "$tar_gz"
+		fi
+		rm -rf "$WORK_DIR/clang" && mkdir -p "$WORK_DIR/clang"
+		tar -xzf "$tar_gz" -C "$WORK_DIR/clang" || { rm -f "$tar_gz"; die "не удалось распаковать clang"; }
 		TOOLCHAIN_BIN="$WORK_DIR/clang/bin"
 	fi
 fi
@@ -81,7 +90,9 @@ if [ ! -d "$KDIR/.git" ]; then
 fi
 got_tag=$(git -C "$KDIR" describe --tags --exact-match 2>/dev/null || true)
 [ "$got_tag" = "$KERNEL_TAG" ] || die "KDIR=$KDIR не на теге $KERNEL_TAG (сейчас: ${got_tag:-нет тега})"
-log "ядро: $KERNEL_TAG ($(git -C "$KDIR" rev-parse HEAD))"
+got_commit=$(git -C "$KDIR" rev-parse HEAD 2>/dev/null || true)
+[ "$got_commit" = "$KERNEL_COMMIT" ] || die "KDIR=$KDIR на коммите ${got_commit:-нет}, ожидался $KERNEL_COMMIT"
+log "ядро: $KERNEL_TAG ($got_commit)"
 
 # --- конфиг + локальная версия ---
 gzip -dc "$CONFIG_GZ" > "$KDIR/.config"
@@ -142,7 +153,10 @@ EOF
 cp "$SYMVERS" "$KDIR/Module.symvers"
 
 log "сборка внешних модулей (M=$BLD)"
-make -C "$KDIR" "${MAKE_VARS[@]}" -j"$JOBS" KBUILD_MODPOST_WARN=1 M="$BLD" modules
+# Пути сборки не должны попадать в .rodata модулей (__FILE__ и т.п.).
+PREFIX_MAP="-fmacro-prefix-map=$BLD=/build/kmods -fdebug-prefix-map=$BLD=/build/kmods"
+PREFIX_MAP="$PREFIX_MAP -fmacro-prefix-map=$KDIR=/build/kernel -fdebug-prefix-map=$KDIR=/build/kernel"
+make -C "$KDIR" "${MAKE_VARS[@]}" -j"$JOBS" KBUILD_MODPOST_WARN=1 KCFLAGS="$PREFIX_MAP" M="$BLD" modules
 
 # --- проверка и установка ---
 strip_debug() { "$TOOLCHAIN_BIN/llvm-strip" --strip-debug "$1"; }
@@ -151,8 +165,7 @@ install_ko() {
 	dst="$OUT_DIR/$dst_name"
 	strip_debug "$src"
 	grep -aq "vermagic=$EXPECTED_VERMAGIC" "$src" || die "$src: неверный vermagic"
-	_bad_home="/home/ds""ultanr"
-	if grep -aq "$_bad_home" "$src"; then die "$src: найден посторонний путь сборки"; fi
+	if grep -aqE '/home/[A-Za-z0-9._-]+/' "$src"; then die "$src: найден посторонний путь сборки"; fi
 	install -D -m 644 "$src" "$dst"
 	log "готово: $dst"
 }
